@@ -5,8 +5,6 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     @State private var recording: ShortcutAction?
 
-    enum ShortcutAction: String, Identifiable { case capture, stop; var id: String { rawValue } }
-
     var body: some View {
         Form {
             Section("일반") {
@@ -47,6 +45,9 @@ struct SettingsView: View {
                 } else if model.settings.overlayStyle == .inPlace {
                     Text("실제 화면 위에 번역이 준비된 글자 영역만 덮습니다.")
                         .font(.caption).foregroundStyle(.secondary)
+                } else if model.settings.overlayStyle == .below {
+                    Text("번역 상자는 원문 주변의 빈 곳에 표시합니다. 자리가 부족한 문단은 인식 결과 창에서 확인할 수 있습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle("브라우저 링크 주소 표시 영역 제외", isOn: $model.settings.excludeBrowserLinkStatus)
                     .disabled(model.settings.presentation == .panel || model.settings.windowCaptureMode == .screenRegion)
@@ -81,9 +82,9 @@ struct SettingsView: View {
         }
         .sheet(item: $recording) { action in
             ShortcutRecorderView(title: action == .capture ? "영역 선택 단축키" : "인식 해제 단축키") { shortcut in
-                if action == .capture { model.settings.captureShortcut = shortcut }
-                else { model.settings.stopShortcut = shortcut }
+                if let error = model.setShortcut(shortcut, for: action) { return error }
                 recording = nil
+                return nil
             } onCancel: { recording = nil }
         }
     }
@@ -151,8 +152,7 @@ struct SettingsView: View {
             Button(shortcut?.label ?? "지정 안 함") { recording = action }
             if shortcut != nil {
                 Button("제거") {
-                    if action == .capture { model.settings.captureShortcut = nil }
-                    else { model.settings.stopShortcut = nil }
+                    model.setShortcut(nil, for: action)
                 }
             }
         }

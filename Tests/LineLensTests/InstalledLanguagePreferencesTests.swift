@@ -1,7 +1,7 @@
 import XCTest
 @testable import LineLens
 
-final class OCRLanguagePreferencesTests: XCTestCase {
+final class InstalledLanguagePreferencesTests: XCTestCase {
     private actor Loads {
         var calls: [String] = []
         func load(target: String, quality: TranslationQuality) -> [String] {
@@ -12,7 +12,7 @@ final class OCRLanguagePreferencesTests: XCTestCase {
 
     func testRepeatedFramesReuseInstalledLanguagesAndTargetOrQualityChangesReload() async throws {
         let loads = Loads()
-        let preferences = OCRLanguagePreferences { target, quality in
+        let preferences = InstalledLanguagePreferences { target, quality in
             await loads.load(target: target, quality: quality)
         }
         let first = try await preferences.languages(target: "ko", quality: .speed)
@@ -27,11 +27,12 @@ final class OCRLanguagePreferencesTests: XCTestCase {
 
     func testManualRefreshChecksForNewlyInstalledLanguagesWithoutWaitingForExpiry() async throws {
         let loads = Loads()
-        let preferences = OCRLanguagePreferences { target, quality in
+        let preferences = InstalledLanguagePreferences { target, quality in
             await loads.load(target: target, quality: quality)
         }
         _ = try await preferences.languages(target: "ko", quality: .speed)
-        let updated = try await preferences.languages(target: "ko", quality: .speed, forceRefresh: true)
+        await preferences.invalidate()
+        let updated = try await preferences.languages(target: "ko", quality: .speed)
         XCTAssertEqual(updated, ["en", "ja"])
         let calls = await loads.calls
         XCTAssertEqual(calls.count, 2)
@@ -39,7 +40,7 @@ final class OCRLanguagePreferencesTests: XCTestCase {
 
     func testExpiredSnapshotIsRefreshedOnDemand() async throws {
         let loads = Loads()
-        let preferences = OCRLanguagePreferences(cacheLifetime: .zero) { target, quality in
+        let preferences = InstalledLanguagePreferences(cacheLifetime: .zero) { target, quality in
             await loads.load(target: target, quality: quality)
         }
         _ = try await preferences.languages(target: "ko", quality: .speed)
@@ -49,7 +50,7 @@ final class OCRLanguagePreferencesTests: XCTestCase {
 
     func testLoadingIsLazyAndCancelledRequestDoesNotPopulateCache() async throws {
         let loads = Loads()
-        let preferences = OCRLanguagePreferences { target, quality in
+        let preferences = InstalledLanguagePreferences { target, quality in
             let result = await loads.load(target: target, quality: quality)
             if result == ["en"] { throw CancellationError() }
             return result

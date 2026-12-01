@@ -217,7 +217,7 @@ final class ResultRecognitionOptionsTests: XCTestCase {
     }
 
     @MainActor
-    func testTranslationJobUsesTemporaryLanguagesAndResetReturnsToDefaults() {
+    func testTranslationJobUsesTemporaryLanguagesAndResetReturnsToDefaults() async {
         let original = AppSettings.load()
         defer { original.save() }
         let model = model()
@@ -233,6 +233,7 @@ final class ResultRecognitionOptionsTests: XCTestCase {
         model.resetResultLanguages()
         XCTAssertNil(model.translation.configuration, "Resetting OCR language must wait for fresh recognition")
         model.translateCurrentBlocks()
+        await waitForTranslationConfiguration(model.translation)
         XCTAssertEqual(model.translation.configuration?.target?.languageCode?.identifier, "ko")
         XCTAssertEqual(model.settings.sourceLanguage, "auto")
     }

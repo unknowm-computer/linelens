@@ -1,8 +1,7 @@
 import Foundation
 
-/// Query installed translation assets only while automatic OCR is in use.
-/// Reuse the result across frames without adding an idle timer or loading UI.
-actor OCRLanguagePreferences {
+/// OCR and translation share the installed pairs for the current target and quality.
+actor InstalledLanguagePreferences {
     typealias Loader = @Sendable (String, TranslationQuality) async throws -> [String]
 
     private struct Snapshot {
@@ -15,23 +14,32 @@ actor OCRLanguagePreferences {
     private let load: Loader
     private let cacheLifetime: Duration
     private var snapshot: Snapshot?
+    private var revision = 0
 
     init(cacheLifetime: Duration = .seconds(30), load: @escaping Loader = { target, quality in
-        try await TranslationEngine.downloadedOCRLanguages(target: target, quality: quality)
+        try await TranslationEngine.installedRecognitionLanguages(target: target, quality: quality)
     }) {
         self.cacheLifetime = cacheLifetime
         self.load = load
     }
 
-    func languages(target: String, quality: TranslationQuality, forceRefresh: Bool = false) async throws -> [String] {
+    func invalidate() {
+        revision += 1
+        snapshot = nil
+    }
+
+    func languages(target: String, quality: TranslationQuality) async throws -> [String] {
         try Task.checkCancellation()
-        if !forceRefresh, let snapshot, snapshot.target == target, snapshot.quality == quality,
+        if let snapshot, snapshot.target == target, snapshot.quality == quality,
            snapshot.loadedAt.duration(to: .now) < cacheLifetime {
             return snapshot.languages
         }
+        let startedAtRevision = revision
         let languages = try await load(target, quality)
         try Task.checkCancellation()
-        snapshot = Snapshot(target: target, quality: quality, languages: languages, loadedAt: .now)
+        if startedAtRevision == revision {
+            snapshot = Snapshot(target: target, quality: quality, languages: languages, loadedAt: .now)
+        }
         return languages
     }
 }

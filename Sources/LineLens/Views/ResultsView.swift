@@ -21,13 +21,25 @@ struct ResultsView: View {
                         Label {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(message)
-                                Text("\(languageName(offer.source)) → \(languageName(offer.target))")
+                                if model.translation.downloadOffers.count == 1 {
+                                    Text("\(languageName(offer.source)) → \(languageName(offer.target))")
+                                }
                             }
                         } icon: { Image(systemName: "globe") }
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
-                        Button("모델 다운로드…") { model.translation.requestLanguageDownload() }
+                        if model.translation.downloadOffers.count == 1 {
+                            Button("모델 다운로드…") { model.translation.requestLanguageDownload(offer) }
+                        } else {
+                            Menu("모델 다운로드…") {
+                                ForEach(model.translation.downloadOffers, id: \.self) { pair in
+                                    Button("\(languageName(pair.source)) → \(languageName(pair.target))") {
+                                        model.translation.requestLanguageDownload(pair)
+                                    }
+                                }
+                            }
+                        }
                     }
                     .padding(12)
                     .background(.secondary.opacity(0.08))

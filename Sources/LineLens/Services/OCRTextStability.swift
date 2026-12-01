@@ -38,7 +38,7 @@ enum OCRTextStability {
         return (fresh + retained).sorted { $0.rect.minY == $1.rect.minY ? $0.rect.minX < $1.rect.minX : $0.rect.minY < $1.rect.minY }
     }
 
-    private static func overlapsText(_ a: CGRect, _ b: CGRect) -> Bool {
+    static func overlapsText(_ a: CGRect, _ b: CGRect) -> Bool {
         let overlap = a.intersection(b)
         return !overlap.isEmpty && overlap.width >= min(a.width, b.width) * 0.5
             && overlap.height >= min(a.height, b.height) * 0.5

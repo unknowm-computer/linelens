@@ -4,7 +4,7 @@ import SwiftUI
 
 struct ShortcutRecorderView: View {
     let title: String
-    let onSave: (KeyboardShortcut) -> Void
+    let onSave: (KeyboardShortcut) -> String?
     let onCancel: () -> Void
     @State private var shortcut: KeyboardShortcut?
     @State private var message = "⌘, ⌃, ⌥ 중 하나 이상을 포함한 키 조합을 누르세요."
@@ -19,6 +19,7 @@ struct ShortcutRecorderView: View {
                 guard event.keyCode != 53, !flags.intersection([.command, .control, .option]).isEmpty,
                       let key = event.charactersIgnoringModifiers, !key.isEmpty,
                       !CharacterSet.controlCharacters.contains(key.unicodeScalars.first!) else {
+                    shortcut = nil
                     message = "Escape와 단독 키는 사용할 수 없습니다. 수정 키와 문자·숫자를 함께 누르세요."
                     return
                 }
@@ -33,7 +34,9 @@ struct ShortcutRecorderView: View {
             HStack {
                 Button("닫기", action: onCancel)
                 Spacer()
-                Button("저장") { if let shortcut { onSave(shortcut) } }
+                Button("저장") {
+                    if let shortcut, let error = onSave(shortcut) { message = error }
+                }
                     .buttonStyle(.borderedProminent).disabled(shortcut == nil)
             }
         }.padding(24).frame(width: 400)

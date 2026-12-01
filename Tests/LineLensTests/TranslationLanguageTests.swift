@@ -1,9 +1,92 @@
 import XCTest
 import LineLensCore
+import Observation
 @preconcurrency import Translation
 @testable import LineLens
 
+extension XCTestCase {
+    @MainActor
+    func waitForTranslationConfiguration(_ engine: TranslationEngine) async {
+        guard engine.configuration == nil else { return }
+        let configured = expectation(description: "The installed-language lookup starts a translation session")
+        withObservationTracking { _ = engine.configuration } onChange: { configured.fulfill() }
+        await fulfillment(of: [configured], timeout: 15)
+    }
+}
+
 final class TranslationLanguageTests: XCTestCase {
+    @MainActor
+    func testAutomaticTranslationLoadsInstalledLanguagesWithoutAnOCRSnapshot() async {
+        let engine = TranslationEngine(languagePreferences: InstalledLanguagePreferences { target, quality in
+            XCTAssertEqual(target, "ko")
+            XCTAssertEqual(quality, .speed)
+            return ["en", "ko"]
+        })
+        defer { engine.cancel() }
+        let block = TextBlock(source: "Install Tailscale", rect: .zero, confidence: 1)
+        engine.submit(blocks: [block], settings: AppSettings()) { _ in }
+        XCTAssertTrue(engine.isWorking)
+        await waitForTranslationConfiguration(engine)
+        XCTAssertEqual(engine.configuration?.source?.languageCode?.identifier, "en")
+        XCTAssertNil(engine.downloadOffer)
+    }
+
+    @MainActor
+    func testAutomaticLookupFinishesWhenEveryBlockAlreadyUsesTheTargetLanguage() async {
+        let engine = TranslationEngine(languagePreferences: InstalledLanguagePreferences { _, _ in ["en", "ko"] })
+        let block = TextBlock(source: "설정 화면을 확인해 주세요", rect: .zero, confidence: 1)
+        let finished = expectation(description: "Pending OCR can resume after a session-free submission")
+        engine.didFinish = { finished.fulfill() }
+        var output: [UUID: String] = [:]
+        engine.submit(blocks: [block], settings: AppSettings()) { output = $0 }
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(output[block.id], block.source)
+        XCTAssertNil(engine.configuration)
+        XCTAssertFalse(engine.isWorking)
+    }
+
+    private actor DelayedLookup {
+        var continuation: CheckedContinuation<[String], Never>?
+
+        func languages(started: XCTestExpectation) async -> [String] {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                started.fulfill()
+            }
+        }
+
+        func finish() {
+            continuation?.resume(returning: ["en", "ko"])
+            continuation = nil
+        }
+    }
+
+    @MainActor
+    func testLatePreferenceLookupCannotReplaceAnExplicitLanguageSession() async {
+        let started = expectation(description: "Automatic translation requested the installed languages")
+        let delayed = DelayedLookup()
+        let engine = TranslationEngine(languagePreferences: InstalledLanguagePreferences { _, _ in
+            await delayed.languages(started: started)
+        })
+        defer { engine.cancel() }
+        let block = TextBlock(source: "Install Tailscale", rect: .zero, confidence: 1)
+        engine.submit(blocks: [block], settings: AppSettings()) { _ in XCTFail("Cancelled request published a result") }
+        await fulfillment(of: [started], timeout: 2)
+        engine.cancel()
+        XCTAssertFalse(engine.isWorking)
+        var manual = AppSettings()
+        manual.sourceLanguage = "ja"
+        engine.submit(blocks: [block], settings: manual) { _ in }
+        XCTAssertEqual(engine.configuration?.source?.languageCode?.identifier, "ja")
+
+        let changed = expectation(description: "The late load must not replace the explicit session")
+        changed.isInverted = true
+        withObservationTracking { _ = engine.configuration } onChange: { changed.fulfill() }
+        await delayed.finish()
+        await fulfillment(of: [changed], timeout: 0.1)
+        XCTAssertEqual(engine.configuration?.source?.languageCode?.identifier, "ja")
+    }
+
     func testDownloadedFilterKeepsOCRLanguagesFromPairsOutsideCurrentTranslation() async {
         let installedPairs = ["en/ko", "ja/en", "fr/it"]
         let choices = await TranslationEngine.downloadedLanguageChoices(source: "en", target: "ko",
@@ -63,13 +146,13 @@ final class TranslationLanguageTests: XCTestCase {
         var prepareCount = 0
         func recognize(_ source: String) {
             engine.submit(blocks: [TextBlock(source: source, rect: .zero, confidence: 1)],
-                          settings: AppSettings(), sourceContext: "Open the application settings.") { _ in }
+                          settings: AppSettings(), sourceContext: "Open the application settings.", preferredLanguages: []) { _ in }
         }
         func runMissingModel() async {
             await engine.run(checkAvailability: { _ in .supported }, prepare: {
                 prepareCount += 1
                 throw CocoaError(.userCancelled)
-            }, translate: { _ in
+            }, translate: { _, _ in
                 XCTFail("Missing or cancelled models must not start translation")
                 throw CancellationError()
             })
@@ -119,6 +202,7 @@ final class TranslationLanguageTests: XCTestCase {
                 sourceContext: "Application settings. Prevent the computer from sleeping while the app is running. Page \(number).") {
                 results = $0
             }
+            await waitForTranslationConfiguration(engine)
             await engine.run(using: session)
             XCTAssertNil(engine.message)
             XCTAssertTrue(results[block.id]?.contains(String(number)) == true, results.description)
@@ -138,6 +222,7 @@ final class TranslationLanguageTests: XCTestCase {
         }
         var publications: [Int] = []
         engine.submit(blocks: blocks, settings: AppSettings()) { publications.append($0.count) }
+        await waitForTranslationConfiguration(engine)
         await engine.run(using: TranslationSession(installedSource: source, target: target))
         XCTAssertNil(engine.message)
         XCTAssertEqual(publications.first, 1, "Do not withhold early labels behind the complete batch")
@@ -150,7 +235,7 @@ final class TranslationLanguageTests: XCTestCase {
         model.target = .region(displayID: 0, rect: CGRect(x: 0, y: 0, width: 500, height: 300))
         let first = TextBlock(source: "Open application settings", rect: .zero, confidence: 1)
         let next = TextBlock(source: "Change the window size", rect: .zero, confidence: 1)
-        model.translation.submit(blocks: [first], settings: model.settings) { _ in }
+        model.translation.submit(blocks: [first], settings: model.settings, preferredLanguages: ["en"]) { _ in }
         let configuration = model.translation.configuration
         model.blocks = [first, next]
         model.translateCurrentBlocks(clearExisting: false)
@@ -166,7 +251,7 @@ final class TranslationLanguageTests: XCTestCase {
             TextBlock(source: $0, rect: .zero, confidence: 1)
         }
         var results: [UUID: String] = [:]
-        engine.submit(blocks: blocks, settings: AppSettings()) { results = $0 }
+        engine.submit(blocks: blocks, settings: AppSettings(), preferredLanguages: ["en", "ko"]) { results = $0 }
         XCTAssertFalse(engine.isWorking)
         XCTAssertNil(engine.configuration)
         XCTAssertNil(engine.message)
@@ -186,6 +271,7 @@ final class TranslationLanguageTests: XCTestCase {
         let english = TextBlock(source: "Open application settings", rect: .zero, confidence: 1)
         var results: [UUID: String] = [:]
         engine.submit(blocks: [korean, english], settings: AppSettings(), sourceContext: korean.source) { results = $0 }
+        await waitForTranslationConfiguration(engine)
         XCTAssertEqual(engine.configuration?.source?.languageCode?.identifier, "en")
         await engine.run(using: TranslationSession(installedSource: source, target: target))
         XCTAssertNil(engine.message)

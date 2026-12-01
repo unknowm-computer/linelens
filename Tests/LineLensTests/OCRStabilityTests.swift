@@ -198,6 +198,19 @@ final class OCRStabilityTests: XCTestCase {
         XCTAssertEqual(deletion.blocks, [])
     }
 
+    func testPendingNeighborDoesNotBorrowTranslationFromAnIntersectingHeadline() async throws {
+        let renderer = OverlayImageRenderer()
+        let source = try frame()
+        let size = CGSize(width: 320, height: 100)
+        let headline = block()
+        let neighbor = TextBlock(source: "News", rect: CGRect(x: 0.45, y: 0.54, width: 0.30, height: 0.25), confidence: 1)
+        _ = try await renderer.renderPatches(image: source.image, pointSize: size, blocks: [headline], style: .cover)
+        let rendered = try await renderer.renderPatches(image: source.image, pointSize: size, blocks: [headline, neighbor], style: .cover)
+        let neighborPatch = try XCTUnwrap(rendered.last)
+        let pending = try await OverlayImageRenderer().renderPatches(image: source.image, pointSize: size, blocks: [neighbor], style: .cover)
+        XCTAssertEqual(ImageFingerprint.make(neighborPatch.image), ImageFingerprint.make(try XCTUnwrap(pending.first).image))
+    }
+
     func testPendingCursorCandidateKeepsTranslatedPixelsButActualEditDoesNot() async throws {
         let renderer = OverlayImageRenderer()
         let size = CGSize(width: 320, height: 100)

@@ -6,6 +6,10 @@ struct KeyboardShortcut: Codable, Equatable, Sendable {
     var modifiers: UInt32
     var key: String
 
+    func hasSameCombination(as other: KeyboardShortcut) -> Bool {
+        keyCode == other.keyCode && modifiers == other.modifiers
+    }
+
     var label: String {
         var prefix = ""
         if modifiers & UInt32(controlKey) != 0 { prefix += "⌃" }

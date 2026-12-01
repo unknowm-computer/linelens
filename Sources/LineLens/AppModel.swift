@@ -21,7 +21,11 @@ final class AppModel {
     var isCapturing = false
     var status = "영역이나 프로그램 창을 선택해 주세요."
     var errorMessage: String?
-    var hotKeyError: String?
+    private var hotKeyErrors: [ShortcutAction: String] = [:]
+    var hotKeyError: String? {
+        let messages = ShortcutAction.allCases.compactMap { hotKeyErrors[$0] }
+        return messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
     var lastUpdated: Date?
     var ocrLanguages: [String] = []
     let translation = TranslationEngine()
@@ -30,7 +34,6 @@ final class AppModel {
     let updater = AppUpdater()
     let launchAtLogin = LaunchAtLoginService()
     private var ocr: OCRService
-    private let ocrLanguagePreferences = OCRLanguagePreferences()
     private let accessibleText = AccessibilityTextService()
     private let imageOverlay: ImageOverlaySession
     private let interactions = OverlayInteractionMonitor()
@@ -44,7 +47,7 @@ final class AppModel {
     private var languageOptionsTask: Task<Void, Never>?
     private var languageOptionsID: UUID?
     private var loadedLanguageQuality: TranslationQuality?
-    private let hotKeys = GlobalHotKeyService()
+    private let hotKeys: GlobalHotKeyService
     private let recognitionLogger = Logger(subsystem: "com.linelens.app", category: "Recognition")
     private var fingerprint: UInt64?
     private var usedAppText = false
@@ -57,8 +60,9 @@ final class AppModel {
     private var trackedWindowRegion: CaptureTarget?
     private(set) var windowsController: AppWindows?
 
-    init(capture: ScreenCaptureService = ScreenCaptureService()) {
+    init(capture: ScreenCaptureService = ScreenCaptureService(), hotKeys: GlobalHotKeyService = GlobalHotKeyService()) {
         self.capture = capture
+        self.hotKeys = hotKeys
         let stabilizer = OCRFrameStabilizer()
         ocr = OCRService(stabilizer: stabilizer)
         imageOverlay = ImageOverlaySession(stabilizer: stabilizer)
@@ -139,9 +143,6 @@ final class AppModel {
         var previous = previous
         previous.downloadedTranslationLanguagesOnly = current.downloadedTranslationLanguagesOnly
         guard current != previous else { return }
-        if current.captureShortcut != previous.captureShortcut || current.stopShortcut != previous.stopShortcut {
-            configureHotKeys()
-        }
         windowsController?.updateResultLevel()
         if current.presentation != previous.presentation || current.alwaysShowResults != previous.alwaysShowResults {
             if current.showsResultsOnSelection { showResults() }
@@ -208,6 +209,7 @@ final class AppModel {
                 self.needsRefresh = false
                 self.requestRefresh()
             }
+            self.updateOverlay()
         }
         interactions.onInteraction = { [weak self] point in self?.refreshAfterInteraction(at: point) }
         interactions.onScroll = { [weak self] event in self?.refreshAfterInteraction(at: event.location, scroll: event) }
@@ -216,7 +218,7 @@ final class AppModel {
         hotKeys.onCapture = { [weak self] in self?.selectRegion() }
         hotKeys.onStop = { [weak self] in self?.stop() }
         translation.needsPresentation = { [weak self] in self?.showResults() }
-        configureHotKeys()
+        registerSavedShortcuts()
         Task {
             if !(await capture.verifyAccess()) { windowsController?.showWelcome() }
         }
@@ -256,8 +258,29 @@ final class AppModel {
         }
     }
 
-    private func configureHotKeys() {
-        hotKeyError = hotKeys.configure(capture: settings.captureShortcut, stop: settings.stopShortcut)
+    func registerSavedShortcuts() {
+        for action in ShortcutAction.allCases {
+            hotKeyErrors[action] = hotKeys.setShortcut(settings[keyPath: action.setting], for: action)
+        }
+    }
+
+    @discardableResult
+    func setShortcut(_ shortcut: KeyboardShortcut?, for action: ShortcutAction) -> String? {
+        let otherAction: ShortcutAction = action == .capture ? .stop : .capture
+        let other = settings[keyPath: otherAction.setting]
+        if let shortcut, other?.hasSameCombination(as: shortcut) == true {
+            return ShortcutAction.conflictMessage
+        }
+        if let error = hotKeys.setShortcut(shortcut, for: action) {
+            if shortcut == nil { hotKeyErrors[action] = error }
+            return error
+        }
+        hotKeyErrors[action] = nil
+        settings[keyPath: action.setting] = shortcut
+        if hotKeyErrors[otherAction] != nil {
+            hotKeyErrors[otherAction] = hotKeys.setShortcut(other, for: otherAction)
+        }
+        return nil
     }
 
     func selectRegion() {
@@ -582,9 +605,14 @@ final class AppModel {
                 self.imageOverlay.observe(CapturedFrame(image: captured.image, fingerprint: captured.fingerprint,
                     pixels: captured.pixels, sequence: captured.sequence))
                 let newBlocks: [TextBlock]?
+                var ocrPreferredLanguages: [String]?
                 var recognizedFingerprint = captured.fingerprint
                 let method: String
                 var appBlocks: [TextBlock]?
+                if force {
+                    await self.translation.languagePreferences.invalidate()
+                    guard self.generation == token, !Task.isCancelled else { return }
+                }
                 if recognitionSource == .automatic, !self.usesWindowScreenRegion,
                    case .window(let id, let processID, _, _) = target,
                    let frame = ScreenCaptureService.windowFrame(id: id) {
@@ -596,12 +624,13 @@ final class AppModel {
                     newBlocks = appBlocks
                     method = "앱 텍스트"
                 } else {
-                    let preferredLanguages = language == "auto"
-                        ? try await self.ocrLanguagePreferences.languages(target: targetLanguage, quality: translationQuality, forceRefresh: force) : []
+                    if language == "auto" {
+                        ocrPreferredLanguages = try await self.translation.languagePreferences.languages(target: targetLanguage, quality: translationQuality)
+                    }
                     guard self.generation == token, !Task.isCancelled else { return }
                     let result = try await self.ocr.recognize(captured.image, language: language, previousFingerprint: self.usedAppText ? nil : previous,
                         fingerprint: captured.fingerprint, mode: mode, pixels: captured.pixels, sequence: captured.sequence,
-                        preferredLanguages: preferredLanguages)
+                        preferredLanguages: ocrPreferredLanguages ?? [])
                     newBlocks = result.blocks
                     recognizedFingerprint = result.fingerprint
                     method = result.effectiveMode == .fast ? "빠른 OCR" : "정확한 OCR"
@@ -614,6 +643,9 @@ final class AppModel {
                 self.usedAppText = appBlocks != nil
                 if self.isWaitingForScrollTranslation { self.hasFreshScrollRecognition = true }
                 if self.errorMessage != nil { self.errorMessage = nil }
+                let current = self.recognitionSettings
+                let preferred = current.targetLanguage == targetLanguage && current.translationQuality == translationQuality
+                    ? ocrPreferredLanguages : nil
                 if newBlocks != nil {
                     let reconciled = TextSnapshot.reconcile(incoming, previous: self.blocks,
                         pixelSize: CGSize(width: captured.image.width, height: captured.image.height))
@@ -621,12 +653,12 @@ final class AppModel {
                         self.blocks = reconciled
                         self.recognitionLogger.notice("Text results changed: \(reconciled.count) paragraphs")
                         self.lastUpdated = .now
-                        self.translateCurrentBlocks(clearExisting: false)
+                        self.translateCurrentBlocks(clearExisting: false, preferredLanguages: preferred)
                     }
                 }
                 if self.settings.translationEnabled, self.blocks.contains(where: { $0.translation == nil }),
                    !self.translation.isWorking, force || self.translation.message == nil {
-                    self.translateCurrentBlocks(clearExisting: false)
+                    self.translateCurrentBlocks(clearExisting: false, preferredLanguages: preferred)
                 }
                 if self.lastUpdated == nil { self.lastUpdated = .now }
                 let status = self.blocks.isEmpty ? "인식된 글자가 없습니다. 영역이나 OCR 언어를 조정해 보세요." : "\(self.blocks.count)개 문단 인식됨 · \(method)"
@@ -646,7 +678,7 @@ final class AppModel {
         }
     }
 
-    func translateCurrentBlocks(clearExisting: Bool = true) {
+    func translateCurrentBlocks(clearExisting: Bool = true, preferredLanguages: [String]? = nil) {
         guard !isScrolling else { return }
         if clearExisting {
             translation.cancel()
@@ -655,12 +687,19 @@ final class AppModel {
             for index in cleared.indices { cleared[index].translation = nil }
             if cleared != blocks { blocks = cleared }
         }
-        guard settings.translationEnabled, !blocks.isEmpty, hasTarget, !isSelecting else {
+        guard settings.translationEnabled, hasTarget, !isSelecting else {
             updateOverlay()
             return
         }
         let pending = blocks.filter { $0.translation == nil }
-        guard !pending.isEmpty else { updateOverlay(); return }
+        guard !pending.isEmpty else {
+            if translation.message != nil || translation.isWorking {
+                translation.cancel()
+                needsTranslation = false
+            }
+            updateOverlay()
+            return
+        }
         // OCR and preview continue during translation, while the current batch
         // finishes. Queue the latest labels rather than repeatedly cancelling it.
         if translation.isWorking {
@@ -670,7 +709,8 @@ final class AppModel {
         }
         needsTranslation = false
         let token = generation
-        translation.submit(blocks: pending, settings: recognitionSettings, sourceContext: sourceText) { [weak self] values in
+        translation.submit(blocks: pending, settings: recognitionSettings, screenBlocks: blocks,
+                           preferredLanguages: preferredLanguages) { [weak self] values in
             guard let self, self.generation == token else { return }
             var translated = self.blocks
             for index in translated.indices {
@@ -688,6 +728,19 @@ final class AppModel {
         translateCurrentBlocks()
     }
 
+    // Keep original glyphs visible when only some language pairs can be translated.
+    // The result model retains nil so the missing group can be retried after download.
+    var overlayBlocks: [TextBlock] {
+        let unavailable = translation.unavailableBlockIDs
+        guard !unavailable.isEmpty else { return blocks }
+        return blocks.map { block in
+            guard block.translation == nil, unavailable.contains(block.id) else { return block }
+            var original = block
+            original.translation = block.source
+            return original
+        }
+    }
+
     func updateOverlay() {
         guard hasTarget, !isSelecting, !isPaused else { windowsController?.overlay.hide(); return }
         if synchronizeWindowRegion() {
@@ -702,8 +755,9 @@ final class AppModel {
         }
         // Do not interrupt fade-out or revive an old/partially translated layout.
         guard !isScrolling else { return }
+        let displayBlocks = overlayBlocks
         if isWaitingForScrollTranslation {
-            guard hasFreshScrollRecognition, blocks.allSatisfy({ $0.translation != nil }) else { return }
+            guard hasFreshScrollRecognition, displayBlocks.allSatisfy({ $0.translation != nil }) else { return }
         }
         let oldRect = lastVisibleRect
         lastVisibleRect = rect
@@ -711,7 +765,7 @@ final class AppModel {
         // its window until OCR and translation produce the new layout.
         let matchesCaptureSize = lastCaptureRect?.size == rect.size
         if !matchesCaptureSize, oldRect?.size != rect.size { fingerprint = nil; requestRefresh() }
-        if matchesCaptureSize { imageOverlay.prepare(blocks: blocks, settings: recognitionSettings) }
+        if matchesCaptureSize { imageOverlay.prepare(blocks: displayBlocks, settings: recognitionSettings) }
         guard let presentation = imageOverlay.presentation else {
             // Keep the emptied, transparent window during post-scroll rendering.
             // The next result then appears through opacity alone, without a new

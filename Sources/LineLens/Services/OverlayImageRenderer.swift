@@ -20,12 +20,14 @@ actor OverlayImageRenderer {
         let geometry: [Double]
         let fontSize: Double
     }
-    private var patchCache: [PatchKey: CGImage] = [:]
+    private let patchCache = LRUCache<PatchKey, CGImage>(capacity: 256)
+    private var captionLayout = BelowCaptionLayout()
     private var completedText: (pixels: ImagePixels, blocks: [TextBlock])?
     private(set) var renderedPatchCount = 0
     private(set) var cacheHitCount = 0
 
-    func renderPatches(image: CGImage, pointSize: CGSize, blocks: [TextBlock], style: OverlayStyle, pixels: ImagePixels? = nil) throws -> [OverlayPatch] {
+    func renderPatches(image: CGImage, pointSize: CGSize, blocks: [TextBlock], style: OverlayStyle,
+                       pixels: ImagePixels? = nil, topInset: CGFloat = 0) throws -> [OverlayPatch] {
         var patches: [OverlayPatch] = []
         let pixelBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let bounds = CGRect(origin: .zero, size: pointSize)
@@ -34,8 +36,10 @@ actor OverlayImageRenderer {
         var displayed = blocks
         if let completedText, let sourcePixels {
             for index in displayed.indices where displayed[index].translation == nil {
+                let candidate = displayed[index]
                 if let old = completedText.blocks.first(where: {
-                    $0.translation != nil && $0.rect.intersects(displayed[index].rect)
+                    $0.translation != nil && OCRTextStability.overlapsText($0.rect, candidate.rect)
+                        && ($0.source == candidate.source || candidate.source.dropLast() == $0.source)
                         && OCRTextStability.preservesGlyphs($0, before: completedText.pixels, after: sourcePixels)
                 }) {
                     // A caret can be read as an appended character. Keep the
@@ -47,6 +51,7 @@ actor OverlayImageRenderer {
         if blocks.allSatisfy({ $0.translation != nil }), let sourcePixels {
             completedText = (sourcePixels, blocks)
         }
+        let captions = style == .below ? try captionLayout.frames(for: displayed, in: bounds, topInset: topInset) : [:]
         let sx = pixelBounds.width / pointSize.width, sy = pixelBounds.height / pointSize.height
         for block in displayed {
             try Task.checkCancellation()
@@ -56,18 +61,13 @@ actor OverlayImageRenderer {
             let source = CaptureGeometry.resolve(block.rect, in: bounds).intersection(bounds)
             guard !source.isNull, source.width > 1, source.height > 1 else { continue }
             if style == .below {
-                let width = min(max(source.width, 140), max(1, bounds.maxX - source.minX))
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.lineBreakMode = .byWordWrapping
-                let measured = (text as NSString).boundingRect(with: CGSize(width: max(1, width - 8), height: 120),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: 12), .paragraphStyle: paragraph])
-                let height = min(bounds.height, ceil(measured.height) + 8)
-                let rect = CGRect(x: source.minX, y: min(source.maxY + 3, bounds.maxY - height), width: width, height: height)
+                guard let rect = captions[block.id] else { continue }
+                let width = rect.width, height = rect.height
                 let pw = max(1, Int(ceil(width * sx))), ph = max(1, Int(ceil(height * sy)))
                 let key = PatchKey(source: block.source, translation: text, style: style.rawValue, fingerprint: 0,
                     width: pw, height: ph, geometry: [Double(width), Double(height)], fontSize: 12)
                 let rendered: CGImage
-                if let cached = patchCache[key] { rendered = cached; cacheHitCount += 1 }
+                if let cached = patchCache.value(forKey: key) { rendered = cached; cacheHitCount += 1 }
                 else {
                     guard let context = makeContext(width: pw, height: ph) else { continue }
                     context.translateBy(x: 0, y: CGFloat(ph)); context.scaleBy(x: sx, y: -sy)
@@ -98,15 +98,19 @@ actor OverlayImageRenderer {
             adjusted.rect = local(block.rect)
             adjusted.lines = block.lines.map { TextLine(text: $0.text, rect: local($0.rect), confidence: $0.confidence) }
             let size = CGSize(width: cropRect.width / sx, height: cropRect.height / sy)
-            let geometry = [Double(size.width), Double(size.height)] + adjusted.lines.flatMap {
+            let label = labelFrame(for: block, source: source, among: displayed, in: bounds)
+                .offsetBy(dx: -cropRect.minX / sx, dy: -cropRect.minY / sy)
+            let geometry = [Double(size.width), Double(size.height), Double(label.minX), Double(label.minY),
+                            Double(label.width), Double(label.height)] + adjusted.lines.flatMap {
                 [Double($0.rect.minX), Double($0.rect.minY), Double($0.rect.width), Double($0.rect.height)]
             }
             let key = PatchKey(source: block.source, translation: text, style: style.rawValue, fingerprint: ImageFingerprint.make(crop),
                 width: crop.width, height: crop.height, geometry: geometry, fontSize: Double(block.fontSizeHint ?? -1))
             let rendered: CGImage
-            if let cached = patchCache[key] { rendered = cached; cacheHitCount += 1 }
+            if let cached = patchCache.value(forKey: key) { rendered = cached; cacheHitCount += 1 }
             else {
-                guard let result = try render(image: crop, pointSize: size, blocks: [adjusted], style: style) else { continue }
+                guard let result = replacementPatch(image: crop, pointSize: size, block: adjusted, text: text,
+                                                    label: label, style: style) else { continue }
                 rendered = result
                 cache(result, for: key)
             }
@@ -116,8 +120,7 @@ actor OverlayImageRenderer {
     }
 
     private func cache(_ image: CGImage, for key: PatchKey) {
-        if patchCache.count >= 256 { patchCache.removeAll(keepingCapacity: true) }
-        patchCache[key] = image
+        patchCache.insert(image, forKey: key)
         renderedPatchCount += 1
     }
 
@@ -127,22 +130,57 @@ actor OverlayImageRenderer {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
     }
 
-    func render(image: CGImage, pointSize: CGSize, blocks: [TextBlock], style: OverlayStyle) throws -> CGImage? {
+    func render(image: CGImage, pointSize: CGSize, blocks: [TextBlock], style: OverlayStyle, topInset: CGFloat = 0) throws -> CGImage? {
         try Task.checkCancellation()
-        guard pointSize.width > 0, pointSize.height > 0,
-              let pixels = ImagePixels(image),
-              let context = CGContext(data: nil, width: image.width, height: image.height,
-                bitsPerComponent: 8, bytesPerRow: image.width * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
-        else { return nil }
-        let pixelBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        context.clear(pixelBounds)
-        if style == .cover {
-            // Cover newly arriving source text too; pending labels below use an
-            // ellipsis instead of exposing untranslated text or freezing the old UI.
-            context.draw(image, in: pixelBounds)
+        guard pointSize.width > 0, pointSize.height > 0 else { return nil }
+        let patches = try renderPatches(image: image, pointSize: pointSize, blocks: blocks, style: style, topInset: topInset)
+        try Task.checkCancellation()
+        return OverlaySnapshotComposer.compose(source: image, patches: patches, includeSource: style == .cover)
+    }
+
+    /// The enclosing rectangle of wrapped lines can contain a separate label
+    /// beside a short line. Keep that label clear even if it is still untranslated.
+    private func labelFrame(for block: TextBlock, source: CGRect, among blocks: [TextBlock], in bounds: CGRect) -> CGRect {
+        var frame = source.insetBy(dx: -1, dy: -1).intersection(bounds)
+        guard block.lines.count > 1 else { return frame }
+        for other in blocks where other.id != block.id && block.rect.intersects(other.rect) {
+            let obstacles = other.lines.isEmpty ? [other.rect] : other.lines.map(\.rect)
+            for obstacle in obstacles where !block.lines.contains(where: { !$0.rect.intersection(obstacle).isEmpty }) {
+                let padded = CaptureGeometry.resolve(obstacle, in: bounds).insetBy(dx: -1, dy: -1)
+                let hit = frame.intersection(padded)
+                guard !hit.isEmpty else { continue }
+                let spaces = [
+                    CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: hit.minY - frame.minY),
+                    CGRect(x: frame.minX, y: hit.maxY, width: frame.width, height: frame.maxY - hit.maxY),
+                    CGRect(x: frame.minX, y: frame.minY, width: hit.minX - frame.minX, height: frame.height),
+                    CGRect(x: hit.maxX, y: frame.minY, width: frame.maxX - hit.maxX, height: frame.height),
+                ]
+                // Anchor the translation to at least one of its own lines.
+                let usable = spaces.filter { space in
+                    space.height >= 9 && block.lines.contains {
+                        let line = CaptureGeometry.resolve($0.rect, in: bounds)
+                        return space.contains(CGPoint(x: line.midX, y: line.midY))
+                    }
+                }
+                guard let best = usable.max(by: { $0.width * $0.height < $1.width * $1.height }) else {
+                    // Each gap obstacle is disjoint from every original line.
+                    // A single line remains safe even if earlier cuts used up the free space.
+                    let widest = block.lines.max { $0.rect.width < $1.rect.width }!
+                    return CaptureGeometry.resolve(widest.rect, in: bounds).intersection(bounds)
+                }
+                frame = best
+            }
         }
+        return frame
+    }
+
+    private func replacementPatch(image: CGImage, pointSize: CGSize, block: TextBlock, text: String,
+                                  label: CGRect, style: OverlayStyle) -> CGImage? {
+        guard let pixels = ImagePixels(image), let context = makeContext(width: image.width, height: image.height) else { return nil }
+        let pixelBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        // The captured frame already sits behind the patch layers. Repainting it
+        // inside paragraph gaps would restore source glyphs over a neighboring translation.
+        context.clear(pixelBounds)
         context.translateBy(x: 0, y: CGFloat(image.height))
         context.scaleBy(x: CGFloat(image.width) / pointSize.width, y: -CGFloat(image.height) / pointSize.height)
         let bounds = CGRect(origin: .zero, size: pointSize)
@@ -150,40 +188,20 @@ actor OverlayImageRenderer {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         defer { NSGraphicsContext.restoreGraphicsState() }
 
-        for block in blocks {
-            try Task.checkCancellation()
-            let translated = block.translation?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text: String
-            if let translated, !translated.isEmpty { text = translated }
-            else if style == .cover { text = "…" }
-            else { continue }
-            guard text != block.source else { continue }
-            let source = CaptureGeometry.resolve(block.rect, in: bounds).intersection(bounds)
-            guard !source.isNull, source.width > 1, source.height > 1 else { continue }
-            let lines = block.lines.isEmpty ? [block.rect] : block.lines.map(\.rect)
-            let lineRects = lines.map { CaptureGeometry.resolve($0, in: bounds).intersection(bounds) }
-                .filter { !$0.isNull && $0.width > 0 && $0.height > 0 }
-            guard !lineRects.isEmpty else { continue }
-            if style == .below {
-                drawCaption(text, below: source, in: bounds)
-                continue
-            }
-
-            let appearance = pixels.appearance(around: lineRects, pointSize: pointSize)
-            // Erase individual lines only. Paragraph gaps, icons, dividers and pixels
-            // outside the OCR line boxes retain the original captured image.
-            context.setFillColor(appearance.background.cgColor)
-            for line in lineRects {
-                let padded = line.insetBy(dx: -1, dy: -1).intersection(bounds)
-                context.fill(padded)
-            }
-            let lineHeight = lineRects.map(\.height).sorted()[lineRects.count / 2]
-            let preferredSize = max(9, min(48, block.fontSizeHint ?? lineHeight * 1.1))
-            drawFitted(text, in: source.insetBy(dx: -1, dy: -1).intersection(bounds),
-                       preferredSize: preferredSize, color: appearance.foreground,
-                       background: style == .inPlace ? appearance.background.cgColor : nil)
+        let lines = block.lines.isEmpty ? [block.rect] : block.lines.map(\.rect)
+        let lineRects = lines.map { CaptureGeometry.resolve($0, in: bounds).intersection(bounds) }
+            .filter { !$0.isEmpty }
+        guard !lineRects.isEmpty else { return nil }
+        let appearance = pixels.appearance(around: lineRects, pointSize: pointSize)
+        context.setFillColor(appearance.background.cgColor)
+        for line in lineRects {
+            context.fill(line.insetBy(dx: -1, dy: -1).intersection(bounds))
         }
-        try Task.checkCancellation()
+        let lineHeight = lineRects.map(\.height).sorted()[lineRects.count / 2]
+        let preferredSize = max(9, min(48, block.fontSizeHint ?? lineHeight * 1.1))
+        drawFitted(text, in: label.intersection(bounds),
+                   preferredSize: preferredSize, color: appearance.foreground,
+                   background: style == .inPlace ? appearance.background.cgColor : nil)
         return context.makeImage()
     }
 
@@ -217,20 +235,6 @@ actor OverlayImageRenderer {
         context?.restoreGState()
     }
 
-    private func drawCaption(_ text: String, below source: CGRect, in bounds: CGRect) {
-        let width = min(max(source.width, 140), max(1, bounds.maxX - source.minX))
-        let font = NSFont.systemFont(ofSize: 12)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byWordWrapping
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: paragraph]
-        let measured = (text as NSString).boundingRect(with: CGSize(width: max(1, width - 8), height: 120),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes)
-        let height = min(bounds.height, ceil(measured.height) + 8)
-        let rect = CGRect(x: source.minX, y: min(source.maxY + 3, bounds.maxY - height), width: width, height: height)
-        NSColor(calibratedWhite: 0.08, alpha: 1).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
-        drawFitted(text, in: rect.insetBy(dx: 4, dy: 4), preferredSize: 12, color: .white)
-    }
 }
 
 private struct SampleColor {
@@ -319,12 +323,13 @@ private extension ImagePixels {
 /// Snapshot export/debugging only. Live presentation sends source + small cached
 /// patches to separate Core Animation layers without composing a full CGImage.
 enum OverlaySnapshotComposer {
-    static func compose(source: CGImage, patches: [OverlayPatch]) -> CGImage? {
+    static func compose(source: CGImage, patches: [OverlayPatch], includeSource: Bool = true) -> CGImage? {
         guard let context = CGContext(data: nil, width: source.width, height: source.height,
             bitsPerComponent: 8, bytesPerRow: source.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
         let bounds = CGRect(x: 0, y: 0, width: source.width, height: source.height)
-        context.draw(source, in: bounds)
+        if includeSource { context.draw(source, in: bounds) }
+        else { context.clear(bounds) }
         for patch in patches {
             let rect = CaptureGeometry.resolve(patch.rect, in: bounds)
             context.draw(patch.image, in: CGRect(x: rect.minX, y: bounds.height - rect.maxY, width: rect.width, height: rect.height))

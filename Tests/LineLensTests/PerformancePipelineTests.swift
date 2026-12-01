@@ -142,6 +142,27 @@ final class PerformancePipelineTests: XCTestCase {
     }
 
     @MainActor
+    func testRecentlyUsedCaptionSurvivesPatchCacheLimit() async throws {
+        let source = try fixture()
+        let size = CGSize(width: 900, height: 540)
+        let renderer = OverlayImageRenderer()
+        let pixels = try XCTUnwrap(ImagePixels(source))
+        func caption(_ index: Int) async throws -> CGImage {
+            var block = TextBlock(source: "Page \(index)", rect: CGRect(x: 0.1, y: 0.1, width: 0.25, height: 0.09), confidence: 1)
+            block.translation = "\(index)페이지"
+            let patches = try await renderer.renderPatches(image: source, pointSize: size, blocks: [block], style: .below, pixels: pixels)
+            return try XCTUnwrap(patches.first?.image)
+        }
+        let first = try await caption(0), second = try await caption(1)
+        for index in 2..<256 { _ = try await caption(index) }
+        _ = try await caption(0)
+        _ = try await caption(256)
+        let reused = try await caption(0), evicted = try await caption(1)
+        XCTAssertTrue(reused === first)
+        XCTAssertFalse(evicted === second)
+    }
+
+    @MainActor
     func testLiveSurfaceUpdatesIndependentlyAndSnapshotModeKeepsCapturedBackground() throws {
         let source = try fixture()
         let patch = OverlayPatch(id: UUID(), rect: CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.1), image: source)
@@ -219,10 +240,10 @@ final class PerformancePipelineTests: XCTestCase {
         let engine = TranslationEngine()
         let block = TextBlock(source: "Open application settings", rect: .zero, confidence: 1)
         var settings = AppSettings()
-        engine.submit(blocks: [block], settings: settings) { _ in }
+        engine.submit(blocks: [block], settings: settings, preferredLanguages: ["en", "ko"]) { _ in }
         XCTAssertEqual(engine.configuration?.preferredStrategy, .lowLatency)
         settings.translationQuality = .quality
-        engine.submit(blocks: [block], settings: settings) { _ in }
+        engine.submit(blocks: [block], settings: settings, preferredLanguages: ["en", "ko"]) { _ in }
         XCTAssertEqual(engine.configuration?.preferredStrategy, .highFidelity)
         engine.cancel()
     }

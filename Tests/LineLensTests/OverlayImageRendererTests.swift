@@ -5,6 +5,79 @@ import LineLensCore
 
 final class OverlayImageRendererTests: XCTestCase {
     @MainActor
+    func testCoverPatchDoesNotRestoreOriginalPixelsOverANeighborInAParagraphGap() async throws {
+        let size = CGSize(width: 360, height: 160)
+        let source = try contrastFixture(background: .white, foreground: .black)
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat) -> TextLine {
+            TextLine(text: text, rect: CGRect(x: x / size.width, y: y / size.height,
+                width: width / size.width, height: 24 / size.height), confidence: 1)
+        }
+        let top = line("Long first line", 12, 18, 272)
+        let bottom = line("Short line", 210, 48, 74)
+        let side = line("Original", 64, 48, 110)
+        var paragraph = TextBlock(source: "Long first line Short line", rect: top.rect.union(bottom.rect),
+            confidence: 1, lines: [top, bottom])
+        var neighbor = TextBlock(source: side.text, rect: side.rect, confidence: 1, lines: [side])
+        neighbor.translation = "옆"
+        let renderer = OverlayImageRenderer()
+        let region = CaptureGeometry.resolve(side.rect, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+        for style in [OverlayStyle.cover, .inPlace] {
+            for translation in ["단락", String(repeating: "문단의 번역이 두 줄 이상 이어집니다. ", count: 5)] {
+                paragraph.translation = translation
+                let patches = try await renderer.renderPatches(image: source, pointSize: size, blocks: [neighbor, paragraph], style: style)
+                XCTAssertEqual(patches.count, 2)
+                let expected = try XCTUnwrap(OverlaySnapshotComposer.compose(source: source, patches: [patches[0]]))
+                let actual = try XCTUnwrap(OverlaySnapshotComposer.compose(source: source, patches: patches))
+                XCTAssertEqual(ImageFingerprint.make(try XCTUnwrap(actual.cropping(to: region))),
+                               ImageFingerprint.make(try XCTUnwrap(expected.cropping(to: region))))
+            }
+        }
+    }
+
+    @MainActor
+    func testBelowCaptionsAvoidPendingSourceAndKeepTheirPlaceDuringPartialTranslation() async throws {
+        let image = try fixture()
+        let size = CGSize(width: 350, height: 190)
+        let bounds = CGRect(origin: .zero, size: size)
+        let renderer = OverlayImageRenderer()
+        var first = TextBlock(source: "A", rect: CGRect(x: 0.04, y: 0.15, width: 0.14, height: 0.1), confidence: 1)
+        var second = TextBlock(source: "B", rect: CGRect(x: 0.24, y: 0.15, width: 0.14, height: 0.1), confidence: 1)
+        second.translation = "두 번째"
+        let pending = TextBlock(source: "C", rect: CGRect(x: 0.02, y: 0.26, width: 0.96, height: 0.09), confidence: 1)
+        let initial = try await renderer.renderPatches(image: image, pointSize: size, blocks: [first, second, pending], style: .below)
+        let existing = try XCTUnwrap(initial.first)
+        first.translation = "첫 번째"
+        let blocks = [first, second, pending]
+        let patches = try await renderer.renderPatches(image: image, pointSize: size, blocks: blocks, style: .below)
+        XCTAssertEqual(patches.first(where: { $0.id == second.id })?.rect, existing.rect)
+        guard patches.count == 2 else { return XCTFail("Both translated captions have room") }
+        XCTAssertTrue(patches[0].rect.intersection(patches[1].rect).isEmpty)
+        for patch in patches {
+            let rect = CaptureGeometry.resolve(patch.rect, in: bounds)
+            XCTAssertTrue(bounds.contains(rect))
+            for block in blocks {
+                XCTAssertTrue(rect.intersection(CaptureGeometry.resolve(block.rect, in: bounds)).isEmpty)
+            }
+        }
+        let snapshot = try await renderer.render(image: image, pointSize: size, blocks: blocks, style: .below)
+        let expected = try XCTUnwrap(OverlaySnapshotComposer.compose(source: image, patches: patches, includeSource: false))
+        XCTAssertEqual(ImageFingerprint.make(try XCTUnwrap(snapshot)), ImageFingerprint.make(expected))
+    }
+
+    @MainActor
+    func testBelowCaptionLeavesSourceVisibleWhenOnlyTitleBarHasFreeSpace() async throws {
+        let image = try fixture()
+        var block = TextBlock(source: "Page", rect: CGRect(x: 0, y: 0.2, width: 1, height: 0.8), confidence: 1)
+        block.translation = "페이지"
+        let renderer = OverlayImageRenderer()
+        let size = CGSize(width: 350, height: 190)
+        let unmasked = try await renderer.renderPatches(image: image, pointSize: size, blocks: [block], style: .below)
+        XCTAssertEqual(unmasked.count, 1)
+        let patches = try await renderer.renderPatches(image: image, pointSize: size, blocks: [block], style: .below, topInset: 32)
+        XCTAssertTrue(patches.isEmpty)
+    }
+
+    @MainActor
     private func contrastFixture(background: NSColor, foreground: NSColor) throws -> CGImage {
         let image = NSImage(size: NSSize(width: 360, height: 160), flipped: true) { bounds in
             background.setFill()
