@@ -6,8 +6,10 @@ struct LineLensApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra("LineLens", systemImage: "text.viewfinder") {
+        MenuBarExtra {
             MenuContent(model: delegate.model)
+        } label: {
+            MenuBarStatusIcon(model: delegate.model)
         }
         .commands {
             CommandGroup(after: .appInfo) {
@@ -59,6 +61,8 @@ private struct MenuContent: View {
             Button("영역 이동·크기 변경…") { model.adjustRegion() }.disabled(model.isSelecting)
             Button("지금 새로고침") { model.requestRefresh(force: true) }
                 .disabled(model.isPaused || model.isSelecting)
+            Toggle("원문 보기 유지", isOn: Binding(get: { model.isOriginalPinned }, set: model.setOriginalPinned))
+                .disabled(!model.canPeekOriginal)
             Button(model.isPaused ? "인식 재개" : "일시정지") { model.togglePause() }
                 .disabled(model.isSelecting)
             Button("인식 해제") { model.stop() }

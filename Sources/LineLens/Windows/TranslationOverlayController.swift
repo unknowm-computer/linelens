@@ -8,6 +8,7 @@ final class TranslationOverlayController {
     private var liveSurface: CapturedSurface?
     private var livePreview = false
     private var scrollSuppressed = false
+    private var isPeekingOriginal = false
     private var orderedBelowWindow: Int?
     private var fadeTask: Task<Void, Never>?
     private var fadeID = UUID()
@@ -15,6 +16,12 @@ final class TranslationOverlayController {
     var patchLayerCount: Int { content.patchLayerCount }
     var backgroundContents: Any? { content.background.contents }
     var patchOpacity: Float { content.patchOpacity }
+
+    func setPeekingOriginal(_ active: Bool) {
+        guard isPeekingOriginal != active else { return }
+        isPeekingOriginal = active
+        window?.alphaValue = active ? 0 : 1
+    }
 
     func updateBackground(_ surface: CapturedSurface) {
         // Keep only the current capture for restoration. It must not be painted
@@ -94,6 +101,7 @@ final class TranslationOverlayController {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.isOpaque = false
+        panel.alphaValue = isPeekingOriginal ? 0 : 1
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.animationBehavior = .none

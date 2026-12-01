@@ -82,11 +82,13 @@ struct AppSettings: Codable, Equatable {
     var refreshInterval: Double = 2
     var presentation: ResultPresentation = .overlay
     var overlayStyle: OverlayStyle = .cover
+    var optionHoldToPeek = true
     var excludeBrowserLinkStatus = false
     var alwaysShowResults = false
     var pinResults = true
     var captureShortcut: KeyboardShortcut? = .capture
     var stopShortcut: KeyboardShortcut?
+    var peekShortcut: KeyboardShortcut?
 
     var showsResultsOnSelection: Bool { alwaysShowResults || presentation != .overlay }
 
@@ -109,6 +111,7 @@ extension AppSettings {
         case sourceLanguage, targetLanguage, automaticRefresh, refreshInterval, presentation, overlayStyle
         case downloadedTranslationLanguagesOnly
         case windowCaptureMode
+        case optionHoldToPeek, peekShortcut
         case excludeBrowserLinkStatus, alwaysShowResults, pinResults, captureShortcut, stopShortcut
     }
 
@@ -129,6 +132,7 @@ extension AppSettings {
         refreshInterval = try values.decodeIfPresent(Double.self, forKey: .refreshInterval) ?? refreshInterval
         presentation = try values.decodeIfPresent(ResultPresentation.self, forKey: .presentation) ?? presentation
         overlayStyle = try values.decodeIfPresent(OverlayStyle.self, forKey: .overlayStyle) ?? overlayStyle
+        optionHoldToPeek = try values.decodeIfPresent(Bool.self, forKey: .optionHoldToPeek) ?? optionHoldToPeek
         excludeBrowserLinkStatus = try values.decodeIfPresent(Bool.self, forKey: .excludeBrowserLinkStatus) ?? excludeBrowserLinkStatus
         alwaysShowResults = try values.decodeIfPresent(Bool.self, forKey: .alwaysShowResults) ?? alwaysShowResults
         pinResults = try values.decodeIfPresent(Bool.self, forKey: .pinResults) ?? pinResults
@@ -137,6 +141,7 @@ extension AppSettings {
             captureShortcut = try values.decodeIfPresent(KeyboardShortcut.self, forKey: .captureShortcut)
         }
         stopShortcut = try values.decodeIfPresent(KeyboardShortcut.self, forKey: .stopShortcut)
+        peekShortcut = try values.decodeIfPresent(KeyboardShortcut.self, forKey: .peekShortcut)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -155,11 +160,13 @@ extension AppSettings {
         try values.encode(refreshInterval, forKey: .refreshInterval)
         try values.encode(presentation, forKey: .presentation)
         try values.encode(overlayStyle, forKey: .overlayStyle)
+        try values.encode(optionHoldToPeek, forKey: .optionHoldToPeek)
         try values.encode(excludeBrowserLinkStatus, forKey: .excludeBrowserLinkStatus)
         try values.encode(alwaysShowResults, forKey: .alwaysShowResults)
         try values.encode(pinResults, forKey: .pinResults)
         // Explicit null distinguishes an intentionally removed shortcut from a new setting.
         try values.encode(captureShortcut, forKey: .captureShortcut)
         try values.encode(stopShortcut, forKey: .stopShortcut)
+        try values.encode(peekShortcut, forKey: .peekShortcut)
     }
 }

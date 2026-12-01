@@ -42,6 +42,60 @@ final class ScrollFadeTests: XCTestCase {
     }
 
     @MainActor
+    func testPeekBeforeFirstResultKeepsNewContentReadyAndRespectsHiddenWindow() throws {
+        let controller = TranslationOverlayController()
+        defer { controller.clear() }
+        let rect = CGRect(x: 20, y: 40, width: 500, height: 300)
+        let initial = try frame().image
+        let updated = try frame().image
+        controller.setPeekingOriginal(true)
+        XCTAssertNil(controller.window)
+        controller.show(rect: rect, image: initial)
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertEqual(window.alphaValue, 0)
+
+        let patch = OverlayPatch(id: UUID(), rect: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1), image: updated)
+        let presentation = OverlayPresentation(source: updated, patches: [patch], coversSource: true)
+        controller.show(rect: rect, presentation: presentation, livePreview: true)
+        XCTAssertEqual(window.alphaValue, 0)
+        controller.setPeekingOriginal(false)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(window.alphaValue, 1)
+        XCTAssertTrue((controller.backgroundContents as AnyObject?) === updated)
+        XCTAssertEqual(controller.patchLayerCount, 1)
+
+        controller.setPeekingOriginal(true)
+        controller.hide()
+        controller.setPeekingOriginal(false)
+        XCTAssertFalse(window.isVisible, "Releasing peek must respect normal window hiding")
+    }
+
+    @MainActor
+    func testPeekDuringScrollRespectsDiscardAndFreshPresentation() throws {
+        let controller = TranslationOverlayController()
+        defer { controller.clear() }
+        let rect = CGRect(x: 20, y: 40, width: 500, height: 300)
+        let image = try frame().image
+        let patch = OverlayPatch(id: UUID(), rect: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1), image: image)
+        let presentation = OverlayPresentation(source: image, patches: [patch], coversSource: false)
+        controller.show(rect: rect, presentation: presentation, livePreview: false)
+        let window = try XCTUnwrap(controller.window)
+        controller.setPeekingOriginal(true)
+        controller.fadeOutAndDiscard(duration: 0)
+        controller.show(rect: rect, presentation: presentation, livePreview: false)
+        controller.setPeekingOriginal(false)
+        XCTAssertEqual(controller.patchLayerCount, 0)
+
+        controller.setPeekingOriginal(true)
+        controller.show(rect: rect, presentation: presentation, livePreview: false, fadeIn: true)
+        XCTAssertEqual(window.alphaValue, 0)
+        controller.setPeekingOriginal(false)
+        XCTAssertEqual(window.alphaValue, 1)
+        XCTAssertEqual(controller.patchLayerCount, 1)
+        XCTAssertNil(controller.backgroundContents)
+    }
+
+    @MainActor
     func testFadeRevealsTheSourceThenDiscardsImagesAndBlocksOldPresentation() async throws {
         let source = try frame().image
         let patch = OverlayPatch(id: UUID(), rect: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.1), image: source)

@@ -31,6 +31,41 @@ final class GlobalHotKeyTests: XCTestCase {
     private let second = KeyboardShortcut(keyCode: 11, modifiers: UInt32(cmdKey), key: "B")
     private let third = KeyboardShortcut(keyCode: 12, modifiers: UInt32(cmdKey), key: "C")
 
+    func testPeekFiresOncePerPressAndDoesNotFireOnRelease() {
+        let service = Registry().service()
+        var toggles = 0
+        service.onPeek = { toggles += 1 }
+        service.handleHotKey(.peek, pressed: true)
+        service.handleHotKey(.peek, pressed: true)
+        service.handleHotKey(.peek, pressed: false)
+        XCTAssertEqual(toggles, 1)
+        service.handleHotKey(.peek, pressed: true)
+        XCTAssertEqual(toggles, 2)
+    }
+
+    func testPeekConflictsPreserveAllThreeBindings() {
+        let original = UserDefaults.standard.data(forKey: "settings")
+        defer { UserDefaults.standard.set(original, forKey: "settings") }
+        let registry = Registry()
+        let model = AppModel(hotKeys: registry.service())
+        var settings = AppSettings()
+        settings.captureShortcut = first
+        settings.stopShortcut = second
+        settings.peekShortcut = third
+        model.settings = settings
+        model.registerSavedShortcuts()
+        let active = registry.active
+        XCTAssertEqual(active.count, 3)
+        XCTAssertEqual(model.setShortcut(first, for: .peek), ShortcutAction.conflictMessage)
+        XCTAssertEqual(model.setShortcut(second, for: .peek), ShortcutAction.conflictMessage)
+        XCTAssertEqual(model.setShortcut(third, for: .stop), ShortcutAction.conflictMessage)
+        XCTAssertEqual(registry.active, active)
+        XCTAssertEqual(AppSettings.load(), settings)
+        XCTAssertNil(model.setShortcut(nil, for: .peek))
+        XCTAssertEqual(registry.active.count, 2)
+        model.shutdown()
+    }
+
     func testFailedEditPreservesBothRegistrationsAndSavedSettings() {
         let original = UserDefaults.standard.data(forKey: "settings")
         defer { UserDefaults.standard.set(original, forKey: "settings") }

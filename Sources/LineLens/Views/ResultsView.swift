@@ -8,6 +8,16 @@ struct ResultsView: View {
     @State private var editedText = ""
     @State private var isChoosingLanguage = false
     @State private var isChoosingRecognition = false
+    @State private var copyConfirmation: CopyConfirmation?
+
+    private enum CopyTarget: Equatable {
+        case source(UUID), translation(UUID), all
+    }
+
+    private struct CopyConfirmation: Equatable {
+        let target: CopyTarget
+        let id = UUID()
+    }
 
     var body: some View {
         let translationConfiguration = model.translation.configuration
@@ -68,8 +78,7 @@ struct ResultsView: View {
                                     } label: { Image(systemName: "pencil") }
                                     .help("원문 수정 · 인식을 일시정지합니다")
                                     .accessibilityLabel("원문 수정")
-                                    Button { model.copy(block.source) } label: { Image(systemName: "doc.on.doc") }
-                                        .help("원문 복사").accessibilityLabel("원문 복사")
+                                    copyButton("원문 복사", text: block.source, target: .source(block.id))
                                 }
                                 .buttonStyle(.borderless)
                                 Text(block.source).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -79,8 +88,7 @@ struct ResultsView: View {
                                         Text("번역").font(.caption).foregroundStyle(.secondary)
                                         Spacer()
                                         if let text = block.translation {
-                                            Button { model.copy(text) } label: { Image(systemName: "doc.on.doc") }
-                                                .buttonStyle(.borderless).help("번역 복사").accessibilityLabel("번역 복사")
+                                            copyButton("번역 복사", text: text, target: .translation(block.id))
                                         }
                                     }
                                     Text(block.translation ?? (model.translation.isWorking ? "번역 중…" : "번역 결과 없음"))
@@ -98,6 +106,12 @@ struct ResultsView: View {
             footer
         }
         .frame(minWidth: 360, minHeight: 320)
+        .task(id: copyConfirmation) {
+            guard let confirmation = copyConfirmation else { return }
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            if copyConfirmation == confirmation { copyConfirmation = nil }
+        }
+        .onDisappear { copyConfirmation = nil }
         .translationTask(translationConfiguration) { session in
             guard translationConfiguration == model.translation.configuration else { return }
             await model.translation.run(using: session)
@@ -174,15 +188,46 @@ struct ResultsView: View {
     }
 
     private var footer: some View {
-        HStack {
-            Menu("전체 복사") {
-                Button("원문 복사") { model.copy(model.sourceText) }
-                Button("번역 복사") { model.copy(model.translatedText) }.disabled(model.translatedText.isEmpty)
-            }.fixedSize().disabled(model.blocks.isEmpty)
+        let hasTranslation = model.blocks.contains { $0.translation?.contains(where: { !$0.isWhitespace }) == true }
+        let copied = copyConfirmation?.target == .all
+        return HStack {
+            Menu {
+                Button("원문 복사") { copy(model.sourceText, to: .all) }
+                Button("번역 복사") { copy(model.translatedText, to: .all) }.disabled(!hasTranslation)
+                Button("원문+번역 함께 복사") { copy(model.bilingualText, to: .all) }.disabled(!hasTranslation)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 9, height: 9)
+                        .accessibilityHidden(true)
+                    Text(copied ? "복사 완료" : "전체 복사")
+                }
+            }
+            .fixedSize().disabled(model.blocks.isEmpty)
             Spacer()
             if let date = model.lastUpdated { Text(date, style: .time).font(.caption).foregroundStyle(.secondary) }
             Button("설정") { model.showSettings() }
-        }.padding(12)
+        }
+        .controlSize(.small)
+        .padding(12)
+    }
+
+    private func copyButton(_ title: String, text: String, target: CopyTarget) -> some View {
+        let copied = copyConfirmation?.target == target
+        return Button { copy(text, to: target) } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .frame(width: 16, height: 16)
+        }
+        .buttonStyle(.borderless)
+        .help(copied ? "복사 완료" : title)
+        .accessibilityLabel(title)
+        .accessibilityValue(copied ? "복사 완료" : "")
+    }
+
+    private func copy(_ text: String, to target: CopyTarget) {
+        copyConfirmation = model.copy(text) ? CopyConfirmation(target: target) : nil
     }
 
     private func message(_ text: String, symbol: String, color: Color) -> some View {

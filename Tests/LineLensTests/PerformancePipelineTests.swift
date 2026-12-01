@@ -19,6 +19,8 @@ final class PerformancePipelineTests: XCTestCase {
         XCTAssertEqual(migrated.targetLanguage, "en")
         XCTAssertEqual(migrated.refreshInterval, 5)
         XCTAssertEqual(migrated.presentation, .both)
+        XCTAssertTrue(migrated.optionHoldToPeek)
+        XCTAssertNil(migrated.peekShortcut)
         XCTAssertFalse(migrated.excludeBrowserLinkStatus)
         XCTAssertEqual(migrated.windowCaptureMode, .direct)
         XCTAssertFalse(migrated.alwaysShowResults)
@@ -33,6 +35,8 @@ final class PerformancePipelineTests: XCTestCase {
         customized.livePreview = false
         customized.excludeBrowserLinkStatus = true
         customized.alwaysShowResults = true
+        customized.optionHoldToPeek = false
+        customized.peekShortcut = .capture
         XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(customized)), customized)
         var legacyObject = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(customized)) as? [String: Any])
         legacyObject.removeValue(forKey: "captureShortcut")

@@ -55,13 +55,16 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text("번역 화면은 클릭과 스크롤을 통과시킵니다.")
                     .font(.caption).foregroundStyle(.secondary)
+                Toggle("Option(⌥)을 길게 눌러 원문 보기", isOn: $model.settings.optionHoldToPeek)
+                    .disabled(model.settings.presentation == .panel)
                 Text("자동 갱신을 끄면 마지막 번역 화면이 유지됩니다. ‘지금 새로고침’으로 새 내용을 번역할 수 있습니다.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("결과 창 항상 위에 표시", isOn: $model.settings.pinResults)
             }
             Section("단축키") {
-                shortcutRow("영역 선택", shortcut: model.settings.captureShortcut, action: .capture)
-                shortcutRow("인식 해제", shortcut: model.settings.stopShortcut, action: .stop)
+                ForEach(ShortcutAction.allCases) { action in
+                    shortcutRow(action.title, shortcut: model.settings[keyPath: action.setting], action: action)
+                }
                 Text("Esc는 창이나 영역을 선택하는 동안 선택을 취소합니다. 인식 해제는 메뉴 막대나 지정한 단축키로 할 수 있습니다.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let error = model.hotKeyError { Text(error).font(.caption).foregroundStyle(.orange) }
@@ -81,7 +84,7 @@ struct SettingsView: View {
             refreshSystemSettings()
         }
         .sheet(item: $recording) { action in
-            ShortcutRecorderView(title: action == .capture ? "영역 선택 단축키" : "인식 해제 단축키") { shortcut in
+            ShortcutRecorderView(title: "\(action.title) 단축키") { shortcut in
                 if let error = model.setShortcut(shortcut, for: action) { return error }
                 recording = nil
                 return nil

@@ -38,6 +38,9 @@ final class AppModel {
     private let imageOverlay: ImageOverlaySession
     private let interactions = OverlayInteractionMonitor()
     private let monitoring = RecognitionMonitoringController()
+    @ObservationIgnored private var optionHold = OptionHold()
+    @ObservationIgnored private var optionHeldForPeek = false
+    private(set) var isOriginalPinned = false
     private let scrollActivity = ScrollActivityController()
     private(set) var isScrolling = false
     private(set) var isWaitingForScrollTranslation = false
@@ -69,6 +72,9 @@ final class AppModel {
     }
 
     var hasTarget: Bool { target != nil }
+    var canPeekOriginal: Bool {
+        hasTarget && !isSelecting && !isPaused && settings.translationEnabled && settings.presentation != .panel
+    }
     var usesWindowScreenRegion: Bool {
         guard case .window = target else { return false }
         return recognitionSettings.windowCaptureMode == .screenRegion
@@ -78,6 +84,14 @@ final class AppModel {
     var isInputMonitoringActive: Bool { interactions.isRunning }
     var sourceText: String { blocks.map(\.source).joined(separator: "\n\n") }
     var translatedText: String { blocks.compactMap(\.translation).joined(separator: "\n\n") }
+    var bilingualText: String {
+        blocks.map { block in
+            guard let translation = block.translation, translation.contains(where: { !$0.isWhitespace }) else {
+                return block.source
+            }
+            return block.source + "\n" + translation
+        }.joined(separator: "\n\n")
+    }
 
     var recognitionLanguages: [RecognitionLanguages.Option] {
         RecognitionLanguages.options(ocrLanguages: ocrLanguages, translationLanguages: translation.supportedLanguages)
@@ -171,6 +185,13 @@ final class AppModel {
             } else { translateCurrentBlocks() }
         }
         updateOverlay()
+        if !canPeekOriginal {
+            resetPeekOriginal()
+        } else if previous.optionHoldToPeek && !current.optionHoldToPeek {
+            optionHold.reset()
+            optionHeldForPeek = false
+            windowsController?.overlay.setPeekingOriginal(isOriginalPinned)
+        }
         updateRecognitionMonitoring()
     }
 
@@ -214,9 +235,13 @@ final class AppModel {
         interactions.onInteraction = { [weak self] point in self?.refreshAfterInteraction(at: point) }
         interactions.onScroll = { [weak self] event in self?.refreshAfterInteraction(at: event.location, scroll: event) }
         monitoring.onRefresh = { [weak self] in self?.requestRefresh() }
-        monitoring.onOverlayUpdate = { [weak self] in self?.updateOverlay() }
+        monitoring.onOverlayUpdate = { [weak self] in
+            self?.sampleOptionHold()
+            self?.updateOverlay()
+        }
         hotKeys.onCapture = { [weak self] in self?.selectRegion() }
         hotKeys.onStop = { [weak self] in self?.stop() }
+        hotKeys.onPeek = { [weak self] in self?.togglePeekOriginal() }
         translation.needsPresentation = { [weak self] in self?.showResults() }
         registerSavedShortcuts()
         Task {
@@ -266,9 +291,8 @@ final class AppModel {
 
     @discardableResult
     func setShortcut(_ shortcut: KeyboardShortcut?, for action: ShortcutAction) -> String? {
-        let otherAction: ShortcutAction = action == .capture ? .stop : .capture
-        let other = settings[keyPath: otherAction.setting]
-        if let shortcut, other?.hasSameCombination(as: shortcut) == true {
+        let otherActions = ShortcutAction.allCases.filter { $0 != action }
+        if let shortcut, otherActions.contains(where: { settings[keyPath: $0.setting]?.hasSameCombination(as: shortcut) == true }) {
             return ShortcutAction.conflictMessage
         }
         if let error = hotKeys.setShortcut(shortcut, for: action) {
@@ -277,8 +301,8 @@ final class AppModel {
         }
         hotKeyErrors[action] = nil
         settings[keyPath: action.setting] = shortcut
-        if hotKeyErrors[otherAction] != nil {
-            hotKeyErrors[otherAction] = hotKeys.setShortcut(other, for: otherAction)
+        for other in otherActions where hotKeyErrors[other] != nil {
+            hotKeyErrors[other] = hotKeys.setShortcut(settings[keyPath: other.setting], for: other)
         }
         return nil
     }
@@ -393,6 +417,7 @@ final class AppModel {
         windowsController?.overlay.hide()
         windowsController?.prepareForSelection()
         cancelWork()
+        resetPeekOriginal()
         isSelecting = true
         errorMessage = nil
         self.status = status
@@ -414,6 +439,7 @@ final class AppModel {
         windowsController?.windowSelection.cancel()
         windowsController?.closeWindowPicker()
         cancelWork()
+        resetPeekOriginal()
         if case .window = nextTarget {
             // Commit only after the full window or inner crop is confirmed.
             // The persisted settings and cancelled selections remain untouched.
@@ -437,6 +463,7 @@ final class AppModel {
 
     func stop() {
         cancelWork()
+        resetPeekOriginal()
         target = nil
         resultOptions = ResultRecognitionOptions()
         blocks = []
@@ -457,8 +484,15 @@ final class AppModel {
 
     func togglePause() {
         isPaused.toggle()
-        if isPaused { cancelWork(); status = "일시정지됨"; windowsController?.overlay.hide() }
-        else { fingerprint = nil; requestRefresh() }
+        if isPaused {
+            cancelWork()
+            resetPeekOriginal()
+            status = "일시정지됨"
+            windowsController?.overlay.hide()
+        } else {
+            fingerprint = nil
+            requestRefresh()
+        }
     }
 
     private func cancelWork() {
@@ -485,10 +519,35 @@ final class AppModel {
         ocr = OCRService(stabilizer: imageOverlay.stabilizer)
     }
 
+    func togglePeekOriginal() {
+        setOriginalPinned(!isOriginalPinned)
+    }
+
+    func setOriginalPinned(_ pinned: Bool) {
+        guard canPeekOriginal else { return }
+        isOriginalPinned = pinned
+        windowsController?.overlay.setPeekingOriginal(isOriginalPinned || optionHeldForPeek)
+    }
+
+    private func sampleOptionHold() {
+        guard canPeekOriginal, settings.optionHoldToPeek else { return }
+        let held = optionHold.update()
+        guard held != optionHeldForPeek else { return }
+        optionHeldForPeek = held
+        windowsController?.overlay.setPeekingOriginal(isOriginalPinned || held)
+    }
+
+    private func resetPeekOriginal() {
+        optionHold.reset()
+        optionHeldForPeek = false
+        if isOriginalPinned { isOriginalPinned = false }
+        windowsController?.overlay.setPeekingOriginal(false)
+    }
+
     func updateRecognitionMonitoring() {
         let active = hasTarget && !isPaused && !isSelecting
         let refresh = active && settings.automaticRefresh
-        let overlay = active && settings.translationEnabled && settings.presentation != .panel
+        let overlay = canPeekOriginal
         let tracksWindowRegion = active && usesWindowScreenRegion && refresh
         monitoring.configure(refreshInterval: refresh ? settings.refreshInterval : nil,
             overlayInterval: overlay || tracksWindowRegion ? 0.1 : nil)
@@ -839,8 +898,10 @@ final class AppModel {
     }
     private func showResultsIfNeeded() { if settings.showsResultsOnSelection { showResults() } }
 
-    func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    @discardableResult
+    func copy(_ text: String, to pasteboard: NSPasteboard = .general) -> Bool {
+        guard text.contains(where: { !$0.isWhitespace }) else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
     }
 }
