@@ -122,6 +122,14 @@ final class TranslationOverlayController {
         content.clear()
     }
 
+    func releaseWindow() {
+        guard let window else { return }
+        clear()
+        window.contentView = nil
+        window.close()
+        self.window = nil
+    }
+
     private func cancelFade() {
         fadeTask?.cancel()
         fadeTask = nil

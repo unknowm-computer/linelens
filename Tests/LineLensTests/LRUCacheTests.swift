@@ -59,4 +59,23 @@ final class LRUCacheTests: XCTestCase {
             XCTAssertEqual(cache.value(forKey: key), key)
         }
     }
+
+    func testRemovingAllReleasesEntriesAndRetainsEvictionCapacity() {
+        final class Payload {}
+        let cache = LRUCache<Int, Payload>(capacity: 2)
+        cache.insert(Payload(), forKey: 1)
+        cache.insert(Payload(), forKey: 2)
+        weak var first = cache.value(forKey: 1)
+        weak var second = cache.value(forKey: 2)
+
+        cache.removeAll()
+        XCTAssertNil(first)
+        XCTAssertNil(second)
+        XCTAssertNil(cache.value(forKey: 1))
+
+        for key in 3...5 { cache.insert(Payload(), forKey: key) }
+        XCTAssertNil(cache.value(forKey: 3))
+        XCTAssertNotNil(cache.value(forKey: 4))
+        XCTAssertNotNil(cache.value(forKey: 5))
+    }
 }

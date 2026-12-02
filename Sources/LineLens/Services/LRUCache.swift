@@ -22,6 +22,12 @@ final class LRUCache<Key: Hashable, Value> {
         self.capacity = capacity
     }
 
+    func removeAll() {
+        entries.removeAll()
+        leastRecent = nil
+        mostRecent = nil
+    }
+
     func value(forKey key: Key) -> Value? {
         guard let entry = entries[key] else { return nil }
         promote(entry)

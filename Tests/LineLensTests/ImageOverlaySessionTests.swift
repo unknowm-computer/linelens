@@ -167,7 +167,7 @@ final class ImageOverlaySessionTests: XCTestCase {
         await fulfillment(of: [previewed], timeout: 5)
         let previewImage = try XCTUnwrap(session.image)
         XCTAssertFalse(previewImage === previousImage, "Interaction feedback must not wait for every translation")
-        let recognized = try await OCRService().recognize(previewImage, language: "en-US", previousFingerprint: nil)
+        let recognized = try await OCRService(worker: TestOCRWorker.shared).recognize(previewImage, language: "en-US", previousFingerprint: nil)
         XCTAssertFalse((recognized.blocks ?? []).contains { $0.source.contains("Page") }, "Pending source labels must be masked")
         let replaced = expectation(description: "Complete translated screen swapped")
         session.didRender = { replaced.fulfill() }

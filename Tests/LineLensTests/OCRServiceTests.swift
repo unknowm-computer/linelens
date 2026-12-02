@@ -1,7 +1,14 @@
 import AppKit
 import XCTest
 import LineLensCore
+import LineLensVision
 @testable import LineLens
+
+enum TestOCRWorker {
+    static let executable = Bundle(for: OCRServiceTests.self).bundleURL.deletingLastPathComponent()
+        .appendingPathComponent("LineLensOCRWorker")
+    static let shared = OCRWorkerClient(executable: executable)
+}
 
 final class OCRServiceTests: XCTestCase {
     @MainActor
@@ -32,7 +39,7 @@ final class OCRServiceTests: XCTestCase {
 
     @MainActor
     func testVisionRecognizesTextAndSkipsIdenticalImage() async throws {
-        let service = OCRService()
+        let service = OCRService(worker: TestOCRWorker.shared)
         let image = try textImage("Hello LineLens 123")
         let first = try await service.recognize(image, language: "en-US", previousFingerprint: nil)
         XCTAssertTrue(first.blocks?.map(\.source).joined(separator: " ").contains("Hello LineLens 123") == true)
@@ -43,7 +50,7 @@ final class OCRServiceTests: XCTestCase {
 
     @MainActor
     func testChangedTextTriggersRecognition() async throws {
-        let service = OCRService()
+        let service = OCRService(worker: TestOCRWorker.shared)
         let first = try await service.recognize(textImage("Page 123"), language: "en-US", previousFingerprint: nil)
         let next = try await service.recognize(textImage("Page 124"), language: "en-US", previousFingerprint: first.fingerprint)
         XCTAssertNotEqual(first.fingerprint, next.fingerprint)
@@ -51,14 +58,14 @@ final class OCRServiceTests: XCTestCase {
     }
 
     func testAutomaticRequestPrioritizesInstalledLanguagesAndExplicitLanguageStillWins() throws {
-        let automatic = try OCRService.recognitionRequest(language: "auto", mode: .accurate, preferredLanguages: ["ja", "ko"])
+        let automatic = try VisionOCR.recognitionRequest(language: "auto", mode: .accurate, preferredLanguages: ["ja", "ko"])
         XCTAssertTrue(automatic.automaticallyDetectsLanguage)
         XCTAssertEqual(Array(automatic.recognitionLanguages.prefix(2)), ["ja-JP", "ko-KR"])
         XCTAssertTrue(automatic.recognitionLanguages.contains("en-US"), "Other scripts must remain detectable")
-        let explicit = try OCRService.recognitionRequest(language: "en-US", mode: .accurate, preferredLanguages: ["ja", "ko"])
+        let explicit = try VisionOCR.recognitionRequest(language: "en-US", mode: .accurate, preferredLanguages: ["ja", "ko"])
         XCTAssertEqual(explicit.recognitionLanguages, ["en-US"])
         XCTAssertFalse(explicit.automaticallyDetectsLanguage)
-        let fast = try OCRService.recognitionRequest(language: "auto", mode: .fast, preferredLanguages: ["en", "ja", "ko"])
+        let fast = try VisionOCR.recognitionRequest(language: "auto", mode: .fast, preferredLanguages: ["en", "ja", "ko"])
         XCTAssertEqual(fast.recognitionLanguages.first, "en-US")
         XCTAssertEqual(fast.recognitionLevel, .fast)
         XCTAssertTrue(Set(fast.recognitionLanguages).isSubset(of: Set(try fast.supportedRecognitionLanguages())))
@@ -66,7 +73,7 @@ final class OCRServiceTests: XCTestCase {
 
     @MainActor
     func testAutomaticVisionStillRecognizesOtherLanguagesAndRefreshesUnchangedImageWhenPriorityChanges() async throws {
-        let service = OCRService()
+        let service = OCRService(worker: TestOCRWorker.shared)
         let image = try textImage("Hello LineLens 123")
         let first = try await service.recognize(image, language: "auto", previousFingerprint: nil, preferredLanguages: ["ja", "ko"])
         XCTAssertTrue(first.blocks?.contains { $0.source.contains("Hello LineLens 123") } == true)
@@ -79,7 +86,7 @@ final class OCRServiceTests: XCTestCase {
 
     @MainActor
     func testBackgroundOnlyChangePreservesRecognizedTextAndTranslation() async throws {
-        let service = OCRService()
+        let service = OCRService(worker: TestOCRWorker.shared)
         let first = try await service.recognize(textImage("Hello LineLens 123"), language: "en-US", previousFingerprint: nil)
         var previous = try XCTUnwrap(first.blocks)
         XCTAssertFalse(previous.isEmpty)
@@ -97,7 +104,7 @@ final class OCRServiceTests: XCTestCase {
         for mode in [OCRMode.fast, .accurate] {
             for caret in 0...2 {
                 let stabilizer = OCRFrameStabilizer()
-                let service = OCRService(stabilizer: stabilizer)
+                let service = OCRService(stabilizer: stabilizer, worker: TestOCRWorker.shared)
                 let off = try textImage("Hello LineLens 123")
                 let on = try textImage("Hello LineLens 123", caret: caret)
                 let initial = try await service.recognize(off, language: "en-US", previousFingerprint: nil, mode: mode)
@@ -115,5 +122,36 @@ final class OCRServiceTests: XCTestCase {
                 XCTAssertEqual(deleted.blocks, [])
             }
         }
+    }
+
+    @MainActor
+    func testWorkerStartsOnOCRAndExitsOnlyAfterIdleTimeout() async throws {
+        let worker = OCRWorkerClient(executable: TestOCRWorker.executable, idleTimeout: .milliseconds(200))
+        let model = AppModel(ocrWorker: worker)
+        defer { model.shutdown() }
+        let service = OCRService(worker: worker)
+        _ = try await service.supportedLanguages()
+        worker.recognitionStarted()
+        XCTAssertNil(worker.processIdentifier)
+
+        let image = try textImage("Hello LineLens 123")
+        let (lines, _) = try await worker.recognize(image, language: "en-US", mode: .accurate, preferredLanguages: [])
+        XCTAssertTrue(lines.contains { $0.text.contains("123") })
+        let pid = try XCTUnwrap(worker.processIdentifier)
+
+        model.stop()
+        XCTAssertEqual(worker.processIdentifier, pid)
+        worker.recognitionStarted()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(worker.processIdentifier, pid)
+
+        model.stop()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(worker.processIdentifier)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while kill(pid, 0) == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(kill(pid, 0), -1, "The idle worker must exit at the OS level")
     }
 }

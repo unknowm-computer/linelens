@@ -62,7 +62,7 @@ struct CapturedImage: Sendable {
 
 enum LineLensError: LocalizedError {
     case permission, targetUnavailable, invalidRegion, noDisplay
-    case unsupportedOCR, unsupportedTranslation, sameLanguage, captureTimedOut
+    case unsupportedOCR, ocrWorkerUnavailable, ocrFailed, unsupportedTranslation, sameLanguage, captureTimedOut
 
     var errorDescription: String? {
         switch self {
@@ -71,6 +71,8 @@ enum LineLensError: LocalizedError {
         case .invalidRegion: "영역이 너무 작거나 화면 밖에 있습니다. 다시 선택해 주세요."
         case .noDisplay: "선택한 디스플레이를 찾을 수 없습니다. 영역을 다시 선택해 주세요."
         case .unsupportedOCR: "현재 macOS에서 지원하지 않는 OCR 언어입니다. 다른 언어를 선택해 주세요."
+        case .ocrWorkerUnavailable: "화면 글자 인식 프로세스에 연결하지 못했습니다. 다시 시도해 주세요."
+        case .ocrFailed: "화면에서 글자를 읽는 중 오류가 발생했습니다. 다시 시도해 주세요."
         case .unsupportedTranslation: "현재 기기에서 지원하지 않는 번역 언어 조합입니다."
         case .sameLanguage: "원문과 목표 언어가 같습니다. 목표 언어를 변경해 주세요."
         case .captureTimedOut: "화면 프레임을 받지 못했습니다. 대상 창을 확인하고 새로고침해 주세요."

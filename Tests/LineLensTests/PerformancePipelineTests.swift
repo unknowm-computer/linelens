@@ -80,7 +80,7 @@ final class PerformancePipelineTests: XCTestCase {
 
     @MainActor
     func testDeltaOCRRecognizesOnlyEditedRegionAndRemovesErasedText() async throws {
-        let service = OCRService()
+        let service = OCRService(worker: TestOCRWorker.shared)
         let initial = try await service.recognize(fixture(), language: "en-US", previousFingerprint: nil)
         let initialBlocks = try XCTUnwrap(initial.blocks)
         let stable = try XCTUnwrap(initialBlocks.first { $0.source.contains("Keep") })
@@ -97,7 +97,7 @@ final class PerformancePipelineTests: XCTestCase {
 
     @MainActor
     func testFastOCRAndUnsupportedLanguageFallback() async throws {
-        let service = OCRService()
+        let service = OCRService(worker: TestOCRWorker.shared)
         let fast = try await service.recognize(fixture(), language: "en-US", previousFingerprint: nil, mode: .fast)
         XCTAssertEqual(fast.effectiveMode, .fast)
         XCTAssertTrue(fast.blocks?.contains { $0.source.contains("Page") } == true)
@@ -114,7 +114,7 @@ final class PerformancePipelineTests: XCTestCase {
     @MainActor
     func testUncachedServiceDoesNotTrustAnExternalUnchangedFingerprint() async throws {
         let image = try fixture()
-        let result = try await OCRService().recognize(image, language: "en-US", previousFingerprint: ImageFingerprint.make(image))
+        let result = try await OCRService(worker: TestOCRWorker.shared).recognize(image, language: "en-US", previousFingerprint: ImageFingerprint.make(image))
         XCTAssertNotNil(result.blocks)
     }
 
@@ -141,7 +141,7 @@ final class PerformancePipelineTests: XCTestCase {
         let before = try XCTUnwrap(ImagePixels(source)), after = try XCTUnwrap(ImagePixels(composed))
         let center = (270 * before.width + 450) * 4
         XCTAssertEqual(Array(before.bytes[center..<center + 4]), Array(after.bytes[center..<center + 4]))
-        let recognized = try await OCRService().recognize(composed, language: "en-US", previousFingerprint: nil)
+        let recognized = try await OCRService(worker: TestOCRWorker.shared).recognize(composed, language: "en-US", previousFingerprint: nil)
         XCTAssertFalse((recognized.blocks ?? []).contains { $0.source.contains("Page") || $0.source.contains("Keep") })
     }
 

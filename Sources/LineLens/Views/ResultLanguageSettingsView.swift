@@ -1,3 +1,4 @@
+import LineLensCore
 import SwiftUI
 
 struct ResultLanguageSettingsView: View {

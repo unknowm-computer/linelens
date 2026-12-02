@@ -177,6 +177,12 @@ final class TranslationEngine {
         isWorking = false
     }
 
+    func clearRecognitionCaches() {
+        cache.removeAll()
+        languageRouting.clearCache()
+        Task { [languagePreferences] in await languagePreferences.invalidate() }
+    }
+
     func requestLanguageDownload(_ languages: LanguagePair? = nil) {
         guard !isWorking, let pair = languages ?? downloadOffer,
               let index = awaitingDownload.firstIndex(where: { $0.languages == pair }) else { return }

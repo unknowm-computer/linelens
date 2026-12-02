@@ -75,8 +75,13 @@ final class TranslationLanguageRouting {
 
     // One large accessibility snapshot can contain up to 1,500 nodes. Reuse guesses
     // for unchanged labels when only a handful of blocks need translating again.
-    private var guesses = LRUCache<String, Sample>(capacity: 1500)
+    private let guesses = LRUCache<String, Sample>(capacity: 1500)
     private var preferredModels: Set<String> = []
+
+    func clearCache() {
+        guesses.removeAll()
+        preferredModels.removeAll()
+    }
 
     private func sample(_ block: TextBlock) -> Sample {
         if let existing = guesses.value(forKey: block.source) { return existing }
@@ -90,8 +95,8 @@ final class TranslationLanguageRouting {
                  screenBlocks: [TextBlock]?, preferredLanguages: [String] = []) -> [String?] {
         let models = requested == "auto" ? Set(preferredLanguages.map(Self.modelIdentifier)) : []
         if preferredModels != models {
+            guesses.removeAll()
             preferredModels = models
-            guesses = LRUCache(capacity: 1500)
         }
         let targetCode = Locale.Language(identifier: target).languageCode
         func isTarget(_ id: String?) -> Bool {

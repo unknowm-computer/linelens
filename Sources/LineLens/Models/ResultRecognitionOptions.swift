@@ -1,3 +1,5 @@
+import LineLensCore
+
 /// In-memory choices for the current recognition session. AppSettings remains
 /// the persisted default; stopping recognition discards these overrides.
 struct ResultRecognitionOptions: Equatable {

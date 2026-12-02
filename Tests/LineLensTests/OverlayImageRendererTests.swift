@@ -172,7 +172,7 @@ final class OverlayImageRendererTests: XCTestCase {
     func testLightAndDarkBackgroundsPreservePixelsOutsideTextAndRemoveEnglish() async throws {
         for dark in [false, true] {
             let source = try fixture(dark: dark)
-            let ocr = OCRService()
+            let ocr = OCRService(worker: TestOCRWorker.shared)
             let recognizedSource = try await ocr.recognize(source, language: "en-US", previousFingerprint: nil)
             var blocks = try XCTUnwrap(recognizedSource.blocks)
             XCTAssertEqual(blocks.count, 3)
@@ -239,7 +239,7 @@ final class OverlayImageRendererTests: XCTestCase {
     @MainActor
     func testLongTranslationStaysInsideItsTextAreaAtRetinaScale() async throws {
         let source = try fixture()
-        let recognition = try await OCRService().recognize(source, language: "en-US", previousFingerprint: nil)
+        let recognition = try await OCRService(worker: TestOCRWorker.shared).recognize(source, language: "en-US", previousFingerprint: nil)
         var blocks = try XCTUnwrap(recognition.blocks)
         for index in blocks.indices { blocks[index].translation = String(repeating: "아주 긴 번역문입니다. ", count: 30) }
         let rendered = try await OverlayImageRenderer().render(image: source, pointSize: CGSize(width: 700, height: 380), blocks: blocks, style: .cover)

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct TextLine: Sendable, Equatable {
+public struct TextLine: Sendable, Equatable, Codable {
     public let text: String
     public let rect: CGRect
     public let confidence: Float

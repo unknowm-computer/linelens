@@ -1,16 +1,21 @@
 import Foundation
 
-enum RecognitionLanguages {
-    static let customSelection = "custom"
+package enum RecognitionLanguages {
+    package static let customSelection = "custom"
 
-    struct Option: Identifiable, Equatable {
-        let id: String
-        let ocrLanguage: String
+    package struct Option: Identifiable, Equatable {
+        package let id: String
+        package let ocrLanguage: String
+
+        package init(id: String, ocrLanguage: String) {
+            self.id = id
+            self.ocrLanguage = ocrLanguage
+        }
     }
 
     /// Vision uses regional identifiers (en-US, ko-KR), while Translation often
     /// uses a language alone (en, ko). Match scripts too so Chinese variants stay distinct.
-    static func options(ocrLanguages: [String], translationLanguages: [String]) -> [Option] {
+    package static func options(ocrLanguages: [String], translationLanguages: [String]) -> [Option] {
         let ocr = Array(Set(ocrLanguages)).sorted()
         return Set(translationLanguages).sorted().compactMap { identifier in
             let language = Locale.Language(identifier: identifier)
@@ -24,7 +29,7 @@ enum RecognitionLanguages {
         }
     }
 
-    static func selection(ocrLanguage: String, sourceLanguage: String, options: [Option]) -> String {
+    package static func selection(ocrLanguage: String, sourceLanguage: String, options: [Option]) -> String {
         if ocrLanguage == "auto", sourceLanguage == "auto" { return "auto" }
         let source = Locale.Language(identifier: sourceLanguage).minimalIdentifier
         return options.first {
@@ -32,7 +37,7 @@ enum RecognitionLanguages {
         }?.id ?? customSelection
     }
 
-    static func ocrPriority(downloadedLanguages: [String], supportedLanguages: [String]) -> [String] {
+    package static func ocrPriority(downloadedLanguages: [String], supportedLanguages: [String]) -> [String] {
         let preferred = options(ocrLanguages: supportedLanguages, translationLanguages: downloadedLanguages)
             .map(\.ocrLanguage)
         guard !preferred.isEmpty else { return [] }

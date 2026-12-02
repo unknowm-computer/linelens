@@ -62,7 +62,9 @@ final class AppWindows: NSObject, NSWindowDelegate {
     }
 
     func releaseIdleResources() {
-        guard !model.hasTarget, let results, !results.isVisible else { return }
+        guard !model.hasTarget else { return }
+        overlay.releaseWindow()
+        guard let results, !results.isVisible else { return }
         results.delegate = nil
         resultsFrame = results.frame
         results.contentViewController = nil

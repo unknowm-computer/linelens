@@ -1,5 +1,6 @@
 import Carbon
 import Foundation
+import LineLensCore
 
 struct KeyboardShortcut: Codable, Equatable, Sendable {
     var keyCode: UInt32
@@ -41,12 +42,6 @@ enum OverlayStyle: String, CaseIterable, Codable, Identifiable {
         case .below: "원문 아래 번역 상자"
         }
     }
-}
-
-enum OCRMode: String, CaseIterable, Codable, Identifiable, Sendable {
-    case fast, accurate
-    var id: String { rawValue }
-    var title: String { self == .fast ? "빠른 OCR" : "정확한 OCR" }
 }
 
 enum TranslationQuality: String, CaseIterable, Codable, Identifiable, Sendable {

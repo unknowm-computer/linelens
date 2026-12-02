@@ -1,3 +1,4 @@
+import AppKit
 import LineLensCore
 import SwiftUI
 import Translation
@@ -17,6 +18,26 @@ struct ResultsView: View {
     private struct CopyConfirmation: Equatable {
         let target: CopyTarget
         let id = UUID()
+    }
+
+    private static let copyMenuIcon = makeCopyMenuIcon("doc.on.doc")
+    private static let copiedMenuIcon = makeCopyMenuIcon("checkmark")
+
+    private static func makeCopyMenuIcon(_ name: String) -> NSImage {
+        let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        // Preserve the glyph size when the native menu lays out its own image.
+        let image = NSImage(size: CGSize(width: 9, height: 9), flipped: false) { bounds in
+            guard let symbol else { return true }
+            let scale = 8.0 / max(symbol.size.width, symbol.size.height)
+            let width = symbol.size.width * scale
+            let height = symbol.size.height * scale
+            symbol.draw(in: CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                                   width: width, height: height))
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     var body: some View {
@@ -197,10 +218,7 @@ struct ResultsView: View {
                 Button("원문+번역 함께 복사") { copy(model.bilingualText, to: .all) }.disabled(!hasTranslation)
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 9, height: 9)
+                    Image(nsImage: copied ? Self.copiedMenuIcon : Self.copyMenuIcon)
                         .accessibilityHidden(true)
                     Text(copied ? "복사 완료" : "전체 복사")
                 }

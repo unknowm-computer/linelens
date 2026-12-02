@@ -20,10 +20,13 @@ actor OCRService {
     private var cachedFingerprint: UInt64?
     private var lastEffectiveMode: OCRMode = .accurate
     private let stabilizer: OCRFrameStabilizer
+    private let worker: OCRWorkerClient
     private let recognizer: LineRecognizer?
 
-    init(stabilizer: OCRFrameStabilizer = OCRFrameStabilizer(), recognizer: LineRecognizer? = nil) {
+    init(stabilizer: OCRFrameStabilizer = OCRFrameStabilizer(), worker: OCRWorkerClient = OCRWorkerClient(),
+         recognizer: LineRecognizer? = nil) {
         self.stabilizer = stabilizer
+        self.worker = worker
         self.recognizer = recognizer
     }
 
@@ -55,8 +58,7 @@ actor OCRService {
             regions = DirtyRegionPlanner.regions(changes: pixels.changedTiles(from: previousPixels), previous: previousBlocks,
                 pixelSize: CGSize(width: image.width, height: image.height))
         }
-        let regionMode = effectiveMode(mode, language: language)
-        var usedMode = regionMode
+        var usedMode = regions.isEmpty ? lastEffectiveMode : mode
         var replacement: [TextBlock] = []
         let imageBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         for region in regions {
@@ -65,18 +67,14 @@ actor OCRService {
             guard let crop = image.cropping(to: pixelRect) else { continue }
             let normalized = CGRect(x: pixelRect.minX / imageBounds.width, y: pixelRect.minY / imageBounds.height,
                                     width: pixelRect.width / imageBounds.width, height: pixelRect.height / imageBounds.height)
-            var lines = try recognizeLines(crop, language: language, mode: regionMode, preferredLanguages: preferredLanguages)
-            // Fast Vision supports fewer scripts. Auto language can return no text
-            // or weak Latin guesses for other scripts; retry those regions accurately.
-            // Fast Vision commonly reports 0.5 even for clean English text;
-            // an accurate-mode threshold would silently make every request slow.
-            if regionMode == .fast {
-                let needsFallback = lines.isEmpty ? try containsText(crop)
-                    : lines.map(\.confidence).reduce(0, +) / Float(lines.count) < 0.3
-                if needsFallback {
-                    lines = try recognizeLines(crop, language: language, mode: .accurate, preferredLanguages: preferredLanguages)
-                    usedMode = .accurate
-                }
+            let lines: [TextLine]
+            if let recognizer {
+                lines = try recognizer(crop, language, mode)
+            } else {
+                let (recognized, regionMode) = try await worker.recognize(crop, language: language, mode: mode,
+                                                                          preferredLanguages: preferredLanguages)
+                lines = recognized
+                if regionMode == .accurate { usedMode = .accurate }
             }
             let mapped = lines.map { line in
                 TextLine(text: line.text, rect: CGRect(x: normalized.minX + line.rect.minX * normalized.width,
@@ -103,47 +101,4 @@ actor OCRService {
         return Result(fingerprint: fingerprint, blocks: blocks, processedRegions: regions, effectiveMode: usedMode)
     }
 
-    private func effectiveMode(_ requested: OCRMode, language: String) -> OCRMode {
-        guard requested == .fast, language != "auto" else { return requested }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
-        return (try? request.supportedRecognitionLanguages().contains(language)) == true ? .fast : .accurate
-    }
-
-    private func containsText(_ image: CGImage) throws -> Bool {
-        let request = VNDetectTextRectanglesRequest()
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        try Task.checkCancellation()
-        return !(request.results ?? []).isEmpty
-    }
-
-    nonisolated static func recognitionRequest(language: String, mode: OCRMode, preferredLanguages: [String] = []) throws -> VNRecognizeTextRequest {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = mode == .fast ? .fast : .accurate
-        request.usesLanguageCorrection = mode == .accurate
-        if language == "auto" {
-            request.automaticallyDetectsLanguage = true
-            if !preferredLanguages.isEmpty {
-                let ordered = RecognitionLanguages.ocrPriority(downloadedLanguages: preferredLanguages,
-                    supportedLanguages: try request.supportedRecognitionLanguages())
-                if !ordered.isEmpty { request.recognitionLanguages = ordered }
-            }
-        } else {
-            guard try request.supportedRecognitionLanguages().contains(language) else { throw LineLensError.unsupportedOCR }
-            request.recognitionLanguages = [language]
-        }
-        return request
-    }
-
-    private func recognizeLines(_ image: CGImage, language: String, mode: OCRMode, preferredLanguages: [String]) throws -> [TextLine] {
-        if let recognizer { return try recognizer(image, language, mode) }
-        let request = try Self.recognitionRequest(language: language, mode: mode, preferredLanguages: preferredLanguages)
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        try Task.checkCancellation()
-        return (request.results ?? []).compactMap { observation in
-            guard let text = observation.topCandidates(1).first else { return nil }
-            let box = observation.boundingBox
-            return TextLine(text: text.string, rect: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height), confidence: text.confidence)
-        }
-    }
 }

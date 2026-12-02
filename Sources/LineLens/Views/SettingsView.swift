@@ -1,4 +1,5 @@
 import AppKit
+import LineLensCore
 import SwiftUI
 
 struct SettingsView: View {

@@ -33,8 +33,9 @@ final class AppModel {
     let accessibility = AccessibilityAccess()
     let updater = AppUpdater()
     let launchAtLogin = LaunchAtLoginService()
+    private let ocrWorker: OCRWorkerClient
     private var ocr: OCRService
-    private let accessibleText = AccessibilityTextService()
+    private var accessibleText = AccessibilityTextService()
     private let imageOverlay: ImageOverlaySession
     private let interactions = OverlayInteractionMonitor()
     private let monitoring = RecognitionMonitoringController()
@@ -63,11 +64,13 @@ final class AppModel {
     private var trackedWindowRegion: CaptureTarget?
     private(set) var windowsController: AppWindows?
 
-    init(capture: ScreenCaptureService = ScreenCaptureService(), hotKeys: GlobalHotKeyService = GlobalHotKeyService()) {
+    init(capture: ScreenCaptureService = ScreenCaptureService(), hotKeys: GlobalHotKeyService = GlobalHotKeyService(),
+         ocrWorker: OCRWorkerClient = OCRWorkerClient()) {
         self.capture = capture
         self.hotKeys = hotKeys
+        self.ocrWorker = ocrWorker
         let stabilizer = OCRFrameStabilizer()
-        ocr = OCRService(stabilizer: stabilizer)
+        ocr = OCRService(stabilizer: stabilizer, worker: ocrWorker)
         imageOverlay = ImageOverlaySession(stabilizer: stabilizer)
     }
 
@@ -252,6 +255,7 @@ final class AppModel {
 
     func shutdown() {
         stop()
+        ocrWorker.shutdown()
         languageOptionsTask?.cancel()
         hotKeys.shutdown()
     }
@@ -446,6 +450,7 @@ final class AppModel {
             resultOptions.windowCaptureMode = windowCaptureMode
         }
         target = nextTarget
+        ocrWorker.recognitionStarted()
         windowsController?.prepareForRecognition()
         isSelecting = false
         isPaused = false
@@ -465,10 +470,14 @@ final class AppModel {
         cancelWork()
         resetPeekOriginal()
         target = nil
+        ocrWorker.recognitionStopped()
+        translation.clearRecognitionCaches()
+        accessibleText = AccessibilityTextService()
         resultOptions = ResultRecognitionOptions()
         blocks = []
         isPaused = false
         isSelecting = false
+        usedAppText = false
         fingerprint = nil
         lastCaptureRect = nil
         lastVisibleRect = nil
@@ -478,7 +487,6 @@ final class AppModel {
         windowsController?.selection.cancel()
         windowsController?.windowSelection.cancel()
         windowsController?.closeWindowPicker()
-        windowsController?.overlay.hide()
         windowsController?.releaseIdleResources()
     }
 
@@ -516,7 +524,7 @@ final class AppModel {
         isCapturing = false
         needsRefresh = false
         translation.cancel()
-        ocr = OCRService(stabilizer: imageOverlay.stabilizer)
+        ocr = OCRService(stabilizer: imageOverlay.stabilizer, worker: ocrWorker)
     }
 
     func togglePeekOriginal() {
@@ -582,7 +590,7 @@ final class AppModel {
         usedAppText = false
         lastCaptureRect = nil
         imageOverlay.reset()
-        ocr = OCRService(stabilizer: imageOverlay.stabilizer)
+        ocr = OCRService(stabilizer: imageOverlay.stabilizer, worker: ocrWorker)
     }
 
     func finishScroll() {

@@ -51,14 +51,15 @@ final class LiveCaptureSession {
         let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
         self.output = output
         self.stream = stream
-        try stream.addStreamOutput(output, type: .screen,
-                                   sampleHandlerQueue: output.queue)
         do {
+            try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
             try await stream.startCapture()
-            guard !isStopped, !Task.isCancelled else {
-                stop()
+            if isStopped {
+                // A stop may arrive while ScreenCaptureKit is still starting this stream.
+                try? await stream.stopCapture()
                 throw CancellationError()
             }
+            try Task.checkCancellation()
             logger.notice("Live capture session started")
         } catch {
             stop()
@@ -80,10 +81,17 @@ final class LiveCaptureSession {
     }
 
     func stop() {
-        if !isStopped { logger.notice("Live capture session stopped") }
+        guard !isStopped else { return }
+        logger.notice("Live capture session stopped")
         isStopped = true
         latestFrame = nil
+        if let output {
+            try? stream?.removeStreamOutput(output, type: .screen)
+            output.invalidate()
+            self.output = nil
+        }
         stream?.stopCapture { _ in }
+        stream = nil
     }
 }
 
@@ -91,7 +99,7 @@ final class LiveCaptureSession {
 // only immutable pixels and surfaces cross to MainActor.
 private final class CaptureStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "com.linelens.capture", qos: .userInitiated)
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    private var context: CIContext? = CIContext(options: [.cacheIntermediates: false])
     private let onFrame: @Sendable (CapturedFrame) -> Void
     private let onPreview: @Sendable (CapturedSurface) -> Void
     // Accessed only on the serial sampleHandlerQueue.
@@ -111,7 +119,7 @@ private final class CaptureStreamOutput: NSObject, SCStreamOutput, SCStreamDeleg
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid,
+        guard context != nil, type == .screen, sampleBuffer.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let rawStatus = attachments.first?[.status] as? Int,
               let status = SCFrameStatus(rawValue: rawStatus) else { return }
@@ -132,15 +140,15 @@ private final class CaptureStreamOutput: NSObject, SCStreamOutput, SCStreamDeleg
         if now - lastAnalysisTime >= 200_000_000 { analyzeLatest() }
         else if !analysisScheduled {
             analysisScheduled = true
-            queue.asyncAfter(deadline: .init(uptimeNanoseconds: lastAnalysisTime + 200_000_000)) { [self] in
-                analysisScheduled = false
-                analyzeLatest()
+            queue.asyncAfter(deadline: .init(uptimeNanoseconds: lastAnalysisTime + 200_000_000)) { [weak self] in
+                self?.analysisScheduled = false
+                self?.analyzeLatest()
             }
         }
     }
 
     private func analyzeLatest() {
-        guard let buffer = pendingBuffer else { return }
+        guard let context, let buffer = pendingBuffer else { return }
         pendingBuffer = nil
         lastAnalysisTime = DispatchTime.now().uptimeNanoseconds
         let image = CIImage(cvPixelBuffer: buffer)
@@ -148,6 +156,14 @@ private final class CaptureStreamOutput: NSObject, SCStreamOutput, SCStreamDeleg
         let pixels = ImagePixels(result)
         onFrame(CapturedFrame(image: result, fingerprint: pixels?.fingerprint ?? ImageFingerprint.make(result), pixels: pixels,
             sequence: pendingSequence))
+    }
+
+    func invalidate() {
+        queue.async { [self] in
+            pendingBuffer = nil
+            context?.clearCaches()
+            context = nil
+        }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) { onError(error) }

@@ -132,27 +132,37 @@ app_dir="$output_dir/$app_name.app"
 task_staging="$(mktemp -d "$output_dir/.build-app.XXXXXX")"
 trap 'rm -rf "$task_staging"' EXIT
 binary_paths=()
+worker_paths=()
 if [[ "$universal" == "1" ]]; then
     for task_arch in arm64 x86_64; do
-        swift build -c "$configuration" --arch "$task_arch" "${linker_arguments[@]}"
+        swift build -c "$configuration" --arch "$task_arch" --product LineLens "${linker_arguments[@]}"
         binary_dir="$(swift build -c "$configuration" --arch "$task_arch" --show-bin-path)"
         # Some SwiftPM build systems share the output path between architectures.
         # Preserve each executable before the next build can replace it.
         lipo "$binary_dir/LineLens" -verify_arch "$task_arch"
         cp "$binary_dir/LineLens" "$task_staging/LineLens-$task_arch"
         binary_paths+=("$task_staging/LineLens-$task_arch")
+        swift build -c "$configuration" --arch "$task_arch" --product LineLensOCRWorker
+        lipo "$binary_dir/LineLensOCRWorker" -verify_arch "$task_arch"
+        cp "$binary_dir/LineLensOCRWorker" "$task_staging/LineLensOCRWorker-$task_arch"
+        worker_paths+=("$task_staging/LineLensOCRWorker-$task_arch")
     done
 else
-    swift build -c "$configuration" "${linker_arguments[@]}"
+    swift build -c "$configuration" --product LineLens "${linker_arguments[@]}"
+    swift build -c "$configuration" --product LineLensOCRWorker
     binary_dir="$(swift build -c "$configuration" --show-bin-path)"
     binary_paths+=("$binary_dir/LineLens")
+    worker_paths+=("$binary_dir/LineLensOCRWorker")
 fi
 staged_app="$task_staging/$app_name.app"
-mkdir -p "$staged_app/Contents/MacOS" "$staged_app/Contents/Resources"
+ocr_worker="$staged_app/Contents/Helpers/LineLensOCRWorker"
+mkdir -p "$staged_app/Contents/MacOS" "$staged_app/Contents/Resources" "$staged_app/Contents/Helpers"
 if [[ "$universal" == "1" ]]; then
     lipo -create "${binary_paths[@]}" -output "$staged_app/Contents/MacOS/LineLens"
+    lipo -create "${worker_paths[@]}" -output "$ocr_worker"
 else
     cp "${binary_paths[0]}" "$staged_app/Contents/MacOS/LineLens"
+    cp "${worker_paths[0]}" "$ocr_worker"
 fi
 cp "$versioned_info" "$staged_app/Contents/Info.plist"
 cp "$task_root/Resources/AppIcon.icns" "$staged_app/Contents/Resources/AppIcon.icns"
@@ -167,7 +177,7 @@ if [[ "$configuration" == "release" && "$signing_mode" == "distribution" ]]; the
     # Change only the staged payload, before any final signatures are created.
     # Keep exported/runtime symbols and Swift reflection metadata; remove debug
     # records and local symbol names from the host executable.
-    xcrun strip -S -x "$staged_app/Contents/MacOS/LineLens"
+    xcrun strip -S -x "$staged_app/Contents/MacOS/LineLens" "$ocr_worker"
     # The runtime framework and update helpers do not need SDK headers/modules.
     # Remove both versioned directories and their top-level framework aliases.
     rm -rf "$framework/Headers" "$framework/PrivateHeaders" "$framework/Modules" \
@@ -178,6 +188,7 @@ fi
 for nested_code in "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework"; do
     codesign --force --options=0 --sign "$signing_identity" "${signing_arguments[@]}" "$nested_code"
 done
+codesign --force --options=0 --sign "$signing_identity" "${signing_arguments[@]}" --identifier "$bundle_identifier.ocr-worker" "$ocr_worker"
 codesign --force --options=0 --sign "$signing_identity" "${signing_arguments[@]}" --identifier "$bundle_identifier" "$staged_app"
 verification_arguments=(--verify --all-architectures --deep --strict)
 if [[ "$signing_mode" == "distribution" ]]; then verification_arguments+=(-R="$expected_requirement"); fi

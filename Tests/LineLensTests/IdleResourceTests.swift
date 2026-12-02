@@ -1,3 +1,5 @@
+import AppKit
+import LineLensCore
 import XCTest
 @testable import LineLens
 
@@ -29,6 +31,76 @@ final class IdleResourceTests: XCTestCase {
         model.target = nil
         windows.releaseIdleResources()
         XCTAssertFalse(windows.hasResultsHost)
+    }
+
+    @MainActor
+    func testIdleCleanupReleasesOverlayWindowAndRecreatesItOnDemand() throws {
+        let model = AppModel()
+        let windows = AppWindows(model: model)
+        defer { model.target = nil; windows.releaseIdleResources() }
+        let rect = CGRect(x: 20, y: 100, width: 200, height: 100)
+        let target = CaptureTarget.region(displayID: 0, rect: rect)
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8,
+            bytesPerRow: 8, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(bitmap.makeImage())
+
+        model.target = target
+        windows.overlay.show(rect: rect, image: image)
+        let firstWindow = try XCTUnwrap(windows.overlay.window)
+        windows.releaseIdleResources()
+        XCTAssertTrue(windows.overlay.window === firstWindow)
+
+        model.target = nil
+        windows.releaseIdleResources()
+        XCTAssertNil(windows.overlay.window)
+        XCTAssertNil(firstWindow.contentView)
+        XCTAssertFalse(firstWindow.isVisible)
+
+        model.target = target
+        windows.overlay.show(rect: rect, image: image)
+        let recreated = try XCTUnwrap(windows.overlay.window)
+        XCTAssertFalse(recreated === firstWindow)
+        XCTAssertTrue(recreated.isVisible)
+    }
+
+    @MainActor
+    func testStoppingDiscardsTranslationsWhilePausingKeepsThem() async {
+        let model = AppModel()
+        defer { model.stop() }
+        model.target = .region(displayID: 0, rect: CGRect(x: 0, y: 0, width: 200, height: 100))
+        var settings = AppSettings()
+        settings.sourceLanguage = "en"
+        let block = TextBlock(source: "Open the application settings.", rect: .zero, confidence: 1)
+        let firstTranslation = "앱 설정을 엽니다."
+        var cachedResult: String?
+        model.translation.submit(blocks: [block], settings: settings) { cachedResult = $0[block.id] }
+        await model.translation.run(checkAvailability: { _ in .installed }, prepare: {}) { requests, publish in
+            for request in requests { publish(request.clientIdentifier, request.sourceText, firstTranslation) }
+        }
+        XCTAssertEqual(cachedResult, firstTranslation)
+
+        model.togglePause()
+        XCTAssertTrue(model.hasTarget)
+        cachedResult = nil
+        model.translation.submit(blocks: [block], settings: settings) { cachedResult = $0[block.id] }
+        XCTAssertEqual(cachedResult, firstTranslation)
+        XCTAssertFalse(model.translation.isWorking)
+
+        model.stop()
+        XCTAssertFalse(model.hasTarget)
+        XCTAssertFalse(model.isOverlayMonitoringActive)
+        cachedResult = nil
+        model.translation.submit(blocks: [block], settings: settings) { cachedResult = $0[block.id] }
+        XCTAssertNil(cachedResult)
+        XCTAssertTrue(model.translation.isWorking)
+
+        await model.translation.run(checkAvailability: { _ in .installed }, prepare: {}) { requests, publish in
+            model.stop()
+            for request in requests { publish(request.clientIdentifier, request.sourceText, "취소된 번역") }
+        }
+        model.translation.submit(blocks: [block], settings: settings) { cachedResult = $0[block.id] }
+        XCTAssertNil(cachedResult, "Late responses must not repopulate the cache after stopping")
+        XCTAssertTrue(model.translation.isWorking)
     }
 
     @MainActor
