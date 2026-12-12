@@ -30,8 +30,8 @@ actor OCRService {
         self.recognizer = recognizer
     }
 
-    func supportedLanguages() throws -> [String] {
-        try VNRecognizeTextRequest().supportedRecognitionLanguages().sorted()
+    func supportedLanguages() -> [String] {
+        RecognizeTextRequest().supportedRecognitionLanguages.map(RecognitionLanguages.ocrIdentifier).sorted()
     }
 
     func recognize(_ image: CGImage, language: String, previousFingerprint: UInt64?, fingerprint knownFingerprint: UInt64? = nil,

@@ -268,7 +268,7 @@ final class AppModel {
         let id = UUID()
         let load = Task { [weak self] in
             guard let self else { return }
-            if self.ocrLanguages.isEmpty { self.ocrLanguages = (try? await self.ocr.supportedLanguages()) ?? [] }
+            if self.ocrLanguages.isEmpty { self.ocrLanguages = await self.ocr.supportedLanguages() }
             guard !Task.isCancelled else { return }
             await self.translation.loadLanguages(quality: quality)
             guard !Task.isCancelled else { return }

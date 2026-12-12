@@ -1,62 +1,59 @@
 import CoreGraphics
+import Foundation
 import LineLensCore
 import Vision
 
 package enum VisionOCR {
     package struct UnsupportedLanguage: Error {}
 
-    package static func recognize(_ image: CGImage, request: OCRWorkerRequest) throws -> ([TextLine], OCRMode) {
-        var mode = request.mode
-        // Fast Vision supports fewer scripts. Use accurate OCR when an explicitly selected language needs it.
-        if mode == .fast, request.language != "auto" {
-            let fast = VNRecognizeTextRequest()
-            fast.recognitionLevel = .fast
-            if (try? fast.supportedRecognitionLanguages().contains(request.language)) != true { mode = .accurate }
-        }
-        var lines = try recognizeLines(image, language: request.language, mode: mode, preferredLanguages: request.preferredLanguages)
-        if mode == .fast {
+    package static func recognize(_ image: CGImage, request: OCRWorkerRequest) async throws -> ([TextLine], OCRMode) {
+        let initial = try recognitionRequest(language: request.language, mode: request.mode,
+                                             preferredLanguages: request.preferredLanguages)
+        let lines = try await recognizeLines(image, using: initial)
+        guard initial.recognitionLevel == .fast else { return (lines, .accurate) }
+
+        let needsFallback: Bool
+        if lines.isEmpty {
+            let regions = try await DetectTextRectanglesRequest().perform(on: image)
+            needsFallback = !regions.isEmpty
+        } else {
             // Fast Vision can report 0.5 even for clean English, so retry only weak detections.
-            let needsFallback = lines.isEmpty ? try containsText(image)
-                : lines.map(\.confidence).reduce(0, +) / Float(lines.count) < 0.3
-            if needsFallback {
-                mode = .accurate
-                lines = try recognizeLines(image, language: request.language, mode: mode, preferredLanguages: request.preferredLanguages)
-            }
+            needsFallback = lines.reduce(0) { $0 + $1.confidence } / Float(lines.count) < 0.3
         }
-        return (lines, mode)
+        guard needsFallback else { return (lines, .fast) }
+        let accurate = try recognitionRequest(language: request.language, mode: .accurate,
+                                              preferredLanguages: request.preferredLanguages)
+        return (try await recognizeLines(image, using: accurate), .accurate)
     }
 
-    package static func recognitionRequest(language: String, mode: OCRMode, preferredLanguages: [String] = []) throws -> VNRecognizeTextRequest {
-        let request = VNRecognizeTextRequest()
+    package static func recognitionRequest(language: String, mode: OCRMode, preferredLanguages: [String] = []) throws -> RecognizeTextRequest {
+        var request = RecognizeTextRequest()
         request.recognitionLevel = mode == .fast ? .fast : .accurate
-        request.usesLanguageCorrection = mode == .accurate
         if language == "auto" {
             request.automaticallyDetectsLanguage = true
             if !preferredLanguages.isEmpty {
                 let ordered = RecognitionLanguages.ocrPriority(downloadedLanguages: preferredLanguages,
-                    supportedLanguages: try request.supportedRecognitionLanguages())
-                if !ordered.isEmpty { request.recognitionLanguages = ordered }
+                    supportedLanguages: request.supportedRecognitionLanguages.map(RecognitionLanguages.ocrIdentifier))
+                if !ordered.isEmpty { request.recognitionLanguages = ordered.map(Locale.Language.init(identifier:)) }
             }
         } else {
-            guard try request.supportedRecognitionLanguages().contains(language) else { throw UnsupportedLanguage() }
-            request.recognitionLanguages = [language]
+            let selected = Locale.Language(identifier: language)
+            if !request.supportedRecognitionLanguages.contains(selected) {
+                guard mode == .fast else { throw UnsupportedLanguage() }
+                request.recognitionLevel = .accurate
+                guard request.supportedRecognitionLanguages.contains(selected) else { throw UnsupportedLanguage() }
+            }
+            request.recognitionLanguages = [selected]
         }
+        request.usesLanguageCorrection = request.recognitionLevel == .accurate
         return request
     }
 
-    private static func containsText(_ image: CGImage) throws -> Bool {
-        let request = VNDetectTextRectanglesRequest()
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        return !(request.results ?? []).isEmpty
-    }
-
-    private static func recognizeLines(_ image: CGImage, language: String, mode: OCRMode, preferredLanguages: [String]) throws -> [TextLine] {
-        let request = try recognitionRequest(language: language, mode: mode, preferredLanguages: preferredLanguages)
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { observation in
+    private static func recognizeLines(_ image: CGImage, using request: RecognizeTextRequest) async throws -> [TextLine] {
+        let observations = try await request.perform(on: image)
+        return observations.compactMap { observation in
             guard let text = observation.topCandidates(1).first else { return nil }
-            let box = observation.boundingBox
-            return TextLine(text: text.string, rect: CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height),
+            return TextLine(text: text.string, rect: observation.boundingBox.verticallyFlipped().cgRect,
                             confidence: text.confidence)
         }
     }

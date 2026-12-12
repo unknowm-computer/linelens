@@ -58,17 +58,51 @@ final class OCRServiceTests: XCTestCase {
     }
 
     func testAutomaticRequestPrioritizesInstalledLanguagesAndExplicitLanguageStillWins() throws {
+        let english = Locale.Language(identifier: "en-US")
         let automatic = try VisionOCR.recognitionRequest(language: "auto", mode: .accurate, preferredLanguages: ["ja", "ko"])
         XCTAssertTrue(automatic.automaticallyDetectsLanguage)
-        XCTAssertEqual(Array(automatic.recognitionLanguages.prefix(2)), ["ja-JP", "ko-KR"])
-        XCTAssertTrue(automatic.recognitionLanguages.contains("en-US"), "Other scripts must remain detectable")
+        XCTAssertTrue(automatic.usesLanguageCorrection)
+        XCTAssertEqual(Array(automatic.recognitionLanguages.prefix(2)), [Locale.Language(identifier: "ja-JP"), Locale.Language(identifier: "ko-KR")])
+        XCTAssertTrue(automatic.recognitionLanguages.contains(english), "Other scripts must remain detectable")
         let explicit = try VisionOCR.recognitionRequest(language: "en-US", mode: .accurate, preferredLanguages: ["ja", "ko"])
-        XCTAssertEqual(explicit.recognitionLanguages, ["en-US"])
+        XCTAssertEqual(explicit.recognitionLanguages, [english])
         XCTAssertFalse(explicit.automaticallyDetectsLanguage)
         let fast = try VisionOCR.recognitionRequest(language: "auto", mode: .fast, preferredLanguages: ["en", "ja", "ko"])
-        XCTAssertEqual(fast.recognitionLanguages.first, "en-US")
+        XCTAssertEqual(fast.recognitionLanguages.first, english)
         XCTAssertEqual(fast.recognitionLevel, .fast)
-        XCTAssertTrue(Set(fast.recognitionLanguages).isSubset(of: Set(try fast.supportedRecognitionLanguages())))
+        XCTAssertFalse(fast.usesLanguageCorrection)
+        XCTAssertTrue(Set(fast.recognitionLanguages).isSubset(of: Set(fast.supportedRecognitionLanguages)))
+    }
+
+    @MainActor
+    func testSavedOCRLanguagesRemainSelectableAndUnsupportedLanguageIsRejected() async throws {
+        let supported = await OCRService(worker: TestOCRWorker.shared).supportedLanguages()
+        for identifier in ["en-US", "ja-JP", "ko-KR", "zh-Hans", "zh-Hant"] {
+            XCTAssertTrue(supported.contains(identifier), identifier)
+            let request = try VisionOCR.recognitionRequest(language: identifier, mode: .fast)
+            XCTAssertEqual(request.recognitionLanguages, [Locale.Language(identifier: identifier)])
+        }
+        XCTAssertThrowsError(try VisionOCR.recognitionRequest(language: "xx-ZZ", mode: .fast)) { error in
+            XCTAssertTrue(error is VisionOCR.UnsupportedLanguage)
+        }
+    }
+
+    @MainActor
+    func testJapaneseOCRPreservesTopLeftOverlayCoordinates() async throws {
+        let image = NSImage(size: CGSize(width: 900, height: 320), flipped: true) { bounds in
+            NSColor.white.setFill()
+            bounds.fill()
+            ("今日はいい天気です" as NSString).draw(at: CGPoint(x: 30, y: 35), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 44), .foregroundColor: NSColor.black,
+            ])
+            return true
+        }
+        let input = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let (lines, mode) = try await TestOCRWorker.shared.recognize(input, language: "ja-JP", mode: .fast, preferredLanguages: [])
+        let line = try XCTUnwrap(lines.first { $0.text.contains("天気") })
+        XCTAssertEqual(mode, .accurate)
+        XCTAssertLessThan(line.rect.midY, 0.4)
+        XCTAssertLessThan(line.rect.midX, 0.5)
     }
 
     @MainActor
@@ -130,7 +164,7 @@ final class OCRServiceTests: XCTestCase {
         let model = AppModel(ocrWorker: worker)
         defer { model.shutdown() }
         let service = OCRService(worker: worker)
-        _ = try await service.supportedLanguages()
+        _ = await service.supportedLanguages()
         worker.recognitionStarted()
         XCTAssertNil(worker.processIdentifier)
 

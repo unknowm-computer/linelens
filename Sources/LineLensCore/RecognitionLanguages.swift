@@ -13,6 +13,15 @@ package enum RecognitionLanguages {
         }
     }
 
+    /// Keep Vision's explicit region or script in saved OCR IDs (ja-JP, zh-Hant).
+    /// Locale.Language.script also returns inferred scripts such as Jpan for ja-JP.
+    package static func ocrIdentifier(_ language: Locale.Language) -> String {
+        let withoutScript = Locale.Language(languageCode: language.languageCode, region: language.region)
+        let script = language == withoutScript ? nil : language.script?.identifier
+        return [language.languageCode?.identifier, script, language.region?.identifier]
+            .compactMap { $0 }.joined(separator: "-")
+    }
+
     /// Vision uses regional identifiers (en-US, ko-KR), while Translation often
     /// uses a language alone (en, ko). Match scripts too so Chinese variants stay distinct.
     package static func options(ocrLanguages: [String], translationLanguages: [String]) -> [Option] {
