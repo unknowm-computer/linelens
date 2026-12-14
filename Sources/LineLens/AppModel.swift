@@ -129,6 +129,12 @@ final class AppModel {
         setResultOptions(next)
     }
 
+    func setResultOverlayTextColor(_ color: OverlayTextColor?) {
+        var next = resultOptions
+        next.overlayTextColor = color
+        setResultOptions(next)
+    }
+
     func setResultTargetLanguage(_ identifier: String) {
         guard !identifier.isEmpty else { return }
         var next = resultOptions

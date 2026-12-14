@@ -44,6 +44,12 @@ enum OverlayStyle: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum OverlayTextColor: String, CaseIterable, Codable, Identifiable, Sendable {
+    case automatic, highContrast
+    var id: String { rawValue }
+    var title: String { self == .automatic ? "자동" : "고대비" }
+}
+
 enum TranslationQuality: String, CaseIterable, Codable, Identifiable, Sendable {
     case speed, quality
     var id: String { rawValue }
@@ -77,6 +83,7 @@ struct AppSettings: Codable, Equatable {
     var refreshInterval: Double = 2
     var presentation: ResultPresentation = .overlay
     var overlayStyle: OverlayStyle = .cover
+    var overlayTextColor: OverlayTextColor = .automatic
     var optionHoldToPeek = true
     var excludeBrowserLinkStatus = false
     var alwaysShowResults = false
@@ -104,7 +111,7 @@ extension AppSettings {
     private enum CodingKeys: String, CodingKey {
         case translationEnabled, ocrLanguage, ocrMode, recognitionSource, translationQuality, livePreview
         case sourceLanguage, targetLanguage, automaticRefresh, refreshInterval, presentation, overlayStyle
-        case downloadedTranslationLanguagesOnly
+        case overlayTextColor, downloadedTranslationLanguagesOnly
         case windowCaptureMode
         case optionHoldToPeek, peekShortcut
         case excludeBrowserLinkStatus, alwaysShowResults, pinResults, captureShortcut, stopShortcut
@@ -127,6 +134,11 @@ extension AppSettings {
         refreshInterval = try values.decodeIfPresent(Double.self, forKey: .refreshInterval) ?? refreshInterval
         presentation = try values.decodeIfPresent(ResultPresentation.self, forKey: .presentation) ?? presentation
         overlayStyle = try values.decodeIfPresent(OverlayStyle.self, forKey: .overlayStyle) ?? overlayStyle
+        // Earlier builds stored a mode alongside custom RGB values. Retain supported
+        // modes and use automatic for retired custom colors without resetting other settings.
+        struct LegacyColor: Decodable { let mode: OverlayTextColor }
+        overlayTextColor = (try? values.decode(OverlayTextColor.self, forKey: .overlayTextColor))
+            ?? (try? values.decode(LegacyColor.self, forKey: .overlayTextColor).mode) ?? .automatic
         optionHoldToPeek = try values.decodeIfPresent(Bool.self, forKey: .optionHoldToPeek) ?? optionHoldToPeek
         excludeBrowserLinkStatus = try values.decodeIfPresent(Bool.self, forKey: .excludeBrowserLinkStatus) ?? excludeBrowserLinkStatus
         alwaysShowResults = try values.decodeIfPresent(Bool.self, forKey: .alwaysShowResults) ?? alwaysShowResults
@@ -155,6 +167,7 @@ extension AppSettings {
         try values.encode(refreshInterval, forKey: .refreshInterval)
         try values.encode(presentation, forKey: .presentation)
         try values.encode(overlayStyle, forKey: .overlayStyle)
+        try values.encode(overlayTextColor, forKey: .overlayTextColor)
         try values.encode(optionHoldToPeek, forKey: .optionHoldToPeek)
         try values.encode(excludeBrowserLinkStatus, forKey: .excludeBrowserLinkStatus)
         try values.encode(alwaysShowResults, forKey: .alwaysShowResults)

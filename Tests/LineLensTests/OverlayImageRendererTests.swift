@@ -91,7 +91,7 @@ final class OverlayImageRendererTests: XCTestCase {
     }
 
     @MainActor
-    func testLowContrastTranslationsChooseReadableBlackOrWhite() async throws {
+    func testHighContrastChoosesBlackAndWhiteAccordingToTheSurroundings() async throws {
         let cases: [(name: String, background: NSColor, foreground: NSColor, expected: UInt8)] = [
             ("dark-gray", NSColor(srgbRed: 48 / 255, green: 48 / 255, blue: 48 / 255, alpha: 1), .black, 255),
             ("light-gray", NSColor(srgbRed: 210 / 255, green: 210 / 255, blue: 210 / 255, alpha: 1), .white, 0),
@@ -107,7 +107,7 @@ final class OverlayImageRendererTests: XCTestCase {
                 block.translation = "Readable"
                 block.fontSizeHint = 36
                 let patches = try await OverlayImageRenderer().renderPatches(image: source,
-                    pointSize: CGSize(width: 360, height: 160), blocks: [block], style: style)
+                    pointSize: CGSize(width: 360, height: 160), blocks: [block], style: style, textColor: .highContrast)
                 let patch = try XCTUnwrap(patches.first)
                 let pixels = try XCTUnwrap(ImagePixels(patch.image))
                 let readablePixels = stride(from: 0, to: pixels.bytes.count, by: 4).filter { offset in
@@ -121,6 +121,66 @@ final class OverlayImageRendererTests: XCTestCase {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 try NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:])?
                     .write(to: directory.appendingPathComponent("contrast-\(item.name)-\(style.rawValue).png"))
+            }
+        }
+    }
+
+    @MainActor
+    func testAutomaticAdjustsBackgroundBeforeChangingSourceInkInEveryStyle() async throws {
+        let size = CGSize(width: 360, height: 160)
+        var block = TextBlock(source: "Original", rect: CGRect(x: 32 / 360.0, y: 0.25, width: 280 / 360.0, height: 0.375), confidence: 1)
+        block.translation = "Readable"
+        block.fontSizeHint = 36
+        let renderer = OverlayImageRenderer()
+        let cases: [(ink: [Int], background: [Int], fill: [Int])] = [
+            ([255, 220, 40], [255, 255, 255], [0, 0, 0]),
+            ([25, 40, 150], [30, 30, 30], [255, 255, 255]),
+            ([255, 220, 40], [24, 24, 24], [24, 24, 24]),
+            ([120, 120, 120], [160, 160, 160], [0, 0, 0]),
+        ]
+        func color(_ rgb: [Int]) -> NSColor {
+            NSColor(srgbRed: CGFloat(rgb[0]) / 255, green: CGFloat(rgb[1]) / 255, blue: CGFloat(rgb[2]) / 255, alpha: 1)
+        }
+        for sample in cases {
+            let source = try contrastFixture(background: color(sample.background), foreground: color(sample.ink))
+            for style in OverlayStyle.allCases {
+                let patches = try await renderer.renderPatches(image: source, pointSize: size, blocks: [block], style: style)
+                let pixels = try XCTUnwrap(ImagePixels(XCTUnwrap(patches.first).image))
+                func count(_ rgb: [Int], tolerance: Int) -> Int {
+                    stride(from: 0, to: pixels.bytes.count, by: 4).filter { offset in
+                        pixels.bytes[offset + 3] == 255 && (0..<3).allSatisfy {
+                            abs(Int(pixels.bytes[offset + $0]) - rgb[$0]) <= tolerance
+                        }
+                    }.count
+                }
+                XCTAssertGreaterThan(count(sample.ink, tolerance: 8), 2, "\(style) source ink \(sample)")
+                XCTAssertGreaterThan(count(sample.fill, tolerance: 2), pixels.width * pixels.height / 2,
+                                     "\(style) automatic background \(sample)")
+            }
+        }
+    }
+
+    @MainActor
+    func testAutomaticFallsBackToHighContrastWithoutDistinctInk() async throws {
+        let size = CGSize(width: 360, height: 160)
+        var block = TextBlock(source: "Original", rect: CGRect(x: 0.09, y: 0.25, width: 0.77, height: 0.375), confidence: 1)
+        block.translation = "Readable"
+        let renderer = OverlayImageRenderer()
+        for level: CGFloat in [0.1, 0.9] {
+            let background = NSColor(srgbRed: level, green: level, blue: level, alpha: 1)
+            let source = try contrastFixture(background: background, foreground: background)
+            for style in OverlayStyle.allCases {
+                let auto = try await renderer.renderPatches(image: source, pointSize: size, blocks: [block], style: style)
+                let high = try await renderer.renderPatches(image: source, pointSize: size, blocks: [block],
+                                                            style: style, textColor: .highContrast)
+                let expected = try XCTUnwrap(high.first?.image)
+                XCTAssertEqual(ImageFingerprint.make(try XCTUnwrap(auto.first?.image)), ImageFingerprint.make(expected))
+                let pixels = try XCTUnwrap(ImagePixels(expected))
+                let fill: UInt8 = level < 0.5 ? 0 : 255
+                let filled = stride(from: 0, to: pixels.bytes.count, by: 4).filter { i in
+                    pixels.bytes[i + 3] == 255 && (0..<3).allSatisfy { pixels.bytes[i + $0] == fill }
+                }.count
+                XCTAssertGreaterThan(filled, pixels.width * pixels.height / 2, "\(style), level=\(level)")
             }
         }
     }

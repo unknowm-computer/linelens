@@ -8,6 +8,7 @@ struct ResultRecognitionOptions: Equatable {
     var targetLanguage: String?
     var downloadedTranslationLanguagesOnly: Bool?
     var overlayStyle: OverlayStyle?
+    var overlayTextColor: OverlayTextColor?
     var windowCaptureMode: WindowCaptureMode?
 
     var hasLanguageOverrides: Bool {
@@ -24,6 +25,7 @@ struct ResultRecognitionOptions: Equatable {
         if let targetLanguage { effective.targetLanguage = targetLanguage }
         if let downloadedTranslationLanguagesOnly { effective.downloadedTranslationLanguagesOnly = downloadedTranslationLanguagesOnly }
         if let overlayStyle { effective.overlayStyle = overlayStyle }
+        if let overlayTextColor { effective.overlayTextColor = overlayTextColor }
         if let windowCaptureMode { effective.windowCaptureMode = windowCaptureMode }
         return effective
     }

@@ -180,6 +180,7 @@ struct ResultsView: View {
                         .disabled(model.isPaused || model.isSelecting).help("새로고침").accessibilityLabel("새로고침")
                     Button(model.isPaused ? "인식 재개" : "일시정지") { model.togglePause() }
                         .disabled(model.isSelecting)
+                    Button("인식 해제") { model.stop() }
                 }
             }
             HStack {

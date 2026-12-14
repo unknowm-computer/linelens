@@ -123,6 +123,47 @@ final class ResultRecognitionOptionsTests: XCTestCase {
         XCTAssertFalse(model.isInputMonitoringActive)
     }
 
+    func testLegacyOverlayColorsPreserveSupportedModesAndOtherSettings() throws {
+        let settings: [(String, OverlayTextColor)] = [
+            (#"{"mode":"custom","red":0,"green":0,"blue":0}"#, .automatic),
+            (#"{"mode":"custom","foreground":{"red":255,"green":200,"blue":0},"background":{"red":0,"green":0,"blue":0}}"#, .automatic),
+            (#"{"mode":"highContrast","red":255,"green":255,"blue":255}"#, .highContrast),
+            (#"{"mode":"automatic"}"#, .automatic),
+        ]
+        for (oldValue, expected) in settings {
+            let data = Data(#"{"overlayTextColor":\#(oldValue),"targetLanguage":"ja"}"#.utf8)
+            let migrated = try JSONDecoder().decode(AppSettings.self, from: data)
+            XCTAssertEqual(migrated.targetLanguage, "ja")
+            XCTAssertEqual(migrated.overlayTextColor, expected)
+            let saved = try JSONEncoder().encode(migrated)
+            XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: saved), migrated)
+        }
+    }
+
+    @MainActor
+    func testOverlayColorRespectsSavedDefaultsAndSessionOverrides() throws {
+        let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"targetLanguage":"ja"}"#.utf8))
+        XCTAssertEqual(legacy.overlayTextColor, .automatic)
+        XCTAssertEqual(OverlayTextColor.allCases, [.automatic, .highContrast])
+
+        let original = AppSettings.load()
+        defer { original.save() }
+        let model = model()
+        model.settings.overlayTextColor = .highContrast
+        model.setResultOverlayTextColor(.automatic)
+        XCTAssertEqual(model.recognitionSettings.overlayTextColor, .automatic)
+        XCTAssertEqual(AppSettings.load().overlayTextColor, .highContrast)
+        model.setResultOverlayTextColor(nil)
+        XCTAssertEqual(model.recognitionSettings.overlayTextColor, .highContrast)
+        model.setResultOverlayTextColor(.highContrast)
+        model.settings.overlayTextColor = .automatic
+        XCTAssertEqual(model.recognitionSettings.overlayTextColor, .highContrast)
+        model.stop()
+        XCTAssertNil(model.resultOptions.overlayTextColor)
+        XCTAssertEqual(model.recognitionSettings.overlayTextColor, .automatic)
+        XCTAssertEqual(AppSettings.load().overlayTextColor, .automatic)
+    }
+
     @MainActor
     func testResultOverlayStyleReturnsToLatestDefault() {
         let original = AppSettings.load()

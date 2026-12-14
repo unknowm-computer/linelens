@@ -37,7 +37,13 @@ struct SettingsView: View {
                 Toggle("결과 창 항상 표시", isOn: $model.settings.alwaysShowResults)
                 Text("대상 선택을 마치면 ‘번역 화면’ 모드에서도 인식 결과 창을 엽니다.")
                     .font(.caption).foregroundStyle(.secondary)
-                OverlayStylePicker(selection: $model.settings.overlayStyle)
+                Picker("화면 위 번역", selection: $model.settings.overlayStyle) {
+                    ForEach(OverlayStyle.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("번역 색상", selection: $model.settings.overlayTextColor) {
+                    ForEach(OverlayTextColor.allCases) { Text($0.title).tag($0) }
+                }
+                .help("자동은 원문 글자색에 맞춰 배경을 조정합니다. 고대비는 검은색과 흰색만 사용합니다.")
                 Toggle("실시간 화면 표시", isOn: $model.settings.livePreview)
                     .disabled(model.settings.overlayStyle != .cover)
                 if model.settings.overlayStyle == .cover {

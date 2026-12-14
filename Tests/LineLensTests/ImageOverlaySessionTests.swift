@@ -97,6 +97,31 @@ final class ImageOverlaySessionTests: XCTestCase {
     }
 
     @MainActor
+    func testChangingColorRepaintsTheSameFrameWithoutClearingItsTranslation() async throws {
+        let session = ImageOverlaySession()
+        let frame = try frame(highlighted: true)
+        let blocks = [block()]
+        session.observe(frame)
+        let accepted = await session.accept(captured(frame), blocks: blocks)
+        XCTAssertNotNil(accepted)
+        session.didInvalidate = { XCTFail("A color change must not hide the overlay") }
+        session.needsRecognition = { XCTFail("Color changes must reuse the recognized text") }
+        var settings = AppSettings()
+        var images: [CGImage] = []
+        for color in [OverlayTextColor.automatic, .highContrast, .automatic] {
+            settings.overlayTextColor = color
+            let rendered = expectation(description: "Repaint translation")
+            session.didRender = { rendered.fulfill() }
+            session.prepare(blocks: blocks, settings: settings)
+            if !images.isEmpty { XCTAssertTrue(session.hasPresentation) }
+            await fulfillment(of: [rendered], timeout: 3)
+            images.append(try XCTUnwrap(session.presentation?.patches.first?.image))
+        }
+        XCTAssertNotEqual(ImageFingerprint.make(images[0]), ImageFingerprint.make(images[1]))
+        XCTAssertTrue(images[0] === images[2], "Switching back can reuse the cached automatic color")
+    }
+
+    @MainActor
     func testBackgroundAnimationAndPeriodicRefreshKeepTranslationVisible() async throws {
         let session = ImageOverlaySession()
         let first = try frame()

@@ -47,6 +47,7 @@ final class ImageOverlaySession {
         let revision: UUID
         let blocks: [TextBlock]
         let style: OverlayStyle
+        let textColor: OverlayTextColor
         let pointSize: CGSize
         let topInset: CGFloat
     }
@@ -136,14 +137,14 @@ final class ImageOverlaySession {
         }
         guard state.canPresent, let source else { return }
         let key = RenderKey(revision: state.revision, blocks: blocks, style: settings.overlayStyle,
-                            pointSize: source.screenRect.size, topInset: sourceTopInset)
+                            textColor: settings.overlayTextColor, pointSize: source.screenRect.size, topInset: sourceTopInset)
         guard requested != key else { return }
         // Publish fresh layout atomically, then replace its pending labels as translations arrive.
         task?.cancel()
         requested = key
         task = Task { [weak self, renderer] in
             let result = try? await renderer.renderPatches(image: source.image, pointSize: key.pointSize, blocks: blocks,
-                style: key.style, pixels: source.pixels, topInset: key.topInset)
+                style: key.style, textColor: key.textColor, pixels: source.pixels, topInset: key.topInset)
             guard !Task.isCancelled, let self, self.requested == key, self.state.revision == key.revision,
                   self.state.canPresent else { return }
             if let result {
